@@ -1,0 +1,652 @@
+"""Kiểm tra các mệnh đề toán trong lời giải bằng phép tính độc lập."""
+
+import ast
+import math
+import re
+
+import numpy as np
+import sympy as sp
+from scipy.special import comb
+from sympy.solvers.solveset import NonlinearError
+
+from geometry_validator.constraint_dispatcher import ConstraintDispatcher
+
+
+MAX_CHECKS = 32
+_FUNCTIONS = {
+    "sqrt": sp.sqrt, "abs": sp.Abs, "sin": sp.sin, "cos": sp.cos,
+    "tan": sp.tan, "exp": sp.exp, "log": sp.log,
+}
+_CONSTANTS = {"pi": sp.pi, "E": sp.E}
+_BINARY = {
+    ast.Add: sp.Add, ast.Sub: lambda a, b: sp.Add(a, sp.Mul(-1, b, evaluate=False), evaluate=False),
+    ast.Mult: sp.Mul, ast.Div: lambda a, b: sp.Mul(a, sp.Pow(b, -1, evaluate=False), evaluate=False),
+}
+
+
+class CannotVerify(ValueError):
+    """Phép tính nằm ngoài phạm vi mà bộ kiểm định có thể kết luận."""
+
+
+def _expression(value):
+    """Chỉ chuyển cú pháp toán được hỗ trợ sang SymPy."""
+    if type(value) not in (str, int, float):
+        raise ValueError("Cần một biểu thức dạng chuỗi hoặc số.")
+    source = str(value).strip().replace("^", "**")
+    if len(source) > 220 or not re.fullmatch(r"[0-9A-Za-z .+*/()\-]+", source):
+        raise ValueError("Biểu thức không đúng cú pháp hoặc vượt giới hạn.")
+    tree = ast.parse(source, mode="eval")
+    if sum(1 for _ in ast.walk(tree)) > 65:
+        raise CannotVerify("Biểu thức vượt giới hạn độ phức tạp.")
+
+    def convert(node):
+        if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+            literal = ast.get_source_segment(source, node)
+            if not re.fullmatch(r"(?:\d+(?:\.\d*)?|\.\d+)", literal) or len(literal) > 18:
+                raise CannotVerify("Chỉ hỗ trợ số nguyên hoặc số thập phân tối đa 18 ký tự.")
+            return sp.Rational(literal)
+        if isinstance(node, ast.Name):
+            if node.id in _CONSTANTS:
+                return _CONSTANTS[node.id]
+            if re.fullmatch(r"[a-z]", node.id):
+                return sp.Symbol(node.id, real=True)
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
+            operand = convert(node.operand)
+            return operand if isinstance(node.op, ast.UAdd) else sp.Mul(-1, operand, evaluate=False)
+        if isinstance(node, ast.BinOp):
+            if isinstance(node.op, ast.Pow):
+                exponent = node.right
+                sign = 1
+                if isinstance(exponent, ast.UnaryOp) and isinstance(exponent.op, ast.USub):
+                    sign, exponent = -1, exponent.operand
+                if not isinstance(exponent, ast.Constant) or type(exponent.value) is not int or abs(exponent.value) > 12:
+                    raise CannotVerify("Lũy thừa chỉ hỗ trợ số mũ nguyên từ -12 đến 12. Dùng sqrt cho căn bậc hai.")
+                return sp.Pow(convert(node.left), sign * exponent.value, evaluate=False)
+            operation = _BINARY.get(type(node.op))
+            if operation is not None:
+                left, right = convert(node.left), convert(node.right)
+                if operation in (sp.Add, sp.Mul):
+                    return operation(left, right, evaluate=False)
+                return operation(left, right)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and len(node.args) == 1 and not node.keywords:
+            function = _FUNCTIONS.get(node.func.id)
+            if function is not None:
+                argument = convert(node.args[0])
+                if function is sp.sqrt:
+                    return sp.Pow(argument, sp.S.Half, evaluate=False)
+                return function(argument, evaluate=False)
+        raise ValueError("Cú pháp toán chưa hợp lệ. Dùng dấu * khi nhân và tên hàm được hỗ trợ.")
+
+    expr = convert(tree.body)
+    # Giới hạn số mũ lồng nhau trước khi SymPy triển khai hoặc đơn giản hóa.
+    def power_cost(part):
+        cost = sum(power_cost(arg) for arg in part.args) or 1
+        if part.is_Pow:
+            cost *= max(1, abs(part.exp))
+        if cost > 180:
+            raise CannotVerify("Biểu thức vượt giới hạn tính toán.")
+        return cost
+
+    power_cost(expr)
+    return expr
+
+
+def _variable(data):
+    name = data.get("variable", "x")
+    if not isinstance(name, str) or not re.fullmatch(r"[a-z]", name):
+        raise ValueError("Tên biến phải là một chữ thường.")
+    return sp.Symbol(name, real=True)
+
+
+def _real(value):
+    expr = _expression(value)
+    if expr.free_symbols:
+        raise ValueError("Cần một giá trị thực hữu hạn.")
+    return _evaluate_real(expr, {})
+
+
+def _compare(actual, expected, description):
+    if any(
+        expr.is_finite is False or expr.is_real is False or expr.has(sp.nan, sp.zoo)
+        for expr in (actual, expected)
+    ):
+        return False, "Biểu thức không xác định hoặc không hữu hạn."
+    different = sp.simplify(actual - expected)
+    if different.is_zero is True:
+        return True, ""
+    if different.is_zero is False:
+        return False, f"{description} tính được {actual}, khác giá trị trong lời giải {expected}."
+    # Một phản ví dụ chính xác đủ để bác bỏ đồng nhất thức. Khớp ở vài điểm
+    # không đủ để xác nhận, nên trường hợp còn lại được đánh dấu chưa kiểm định.
+    for sample in (0, 1, -1, 2, -2, 3):
+        value = different.subs({symbol: sample for symbol in different.free_symbols})
+        if value.is_finite is True and value.is_zero is False:
+            return False, f"{description} không khớp khi thay các biến bằng {sample}."
+    raise CannotVerify("Chưa kết luận được hai biểu thức có bằng nhau trên miền xét.")
+
+
+def _identity(data):
+    left, right = _expression(data["left"]), _expression(data["right"])
+    if not left.free_symbols and not right.free_symbols:
+        return _compare(_evaluate_real(left, {}), _evaluate_real(right, {}), "Hai vế")
+    return _compare(left, right, "Hai vế")
+
+
+def _function(data):
+    var = _variable(data)
+    expr = _expression(data["expression"])
+    if expr.free_symbols - {var}:
+        raise CannotVerify("Bộ kiểm định này cần hàm một biến với hệ số đã biết.")
+    return var, expr
+
+
+def _evaluate_real(expr, substitutions):
+    # Tính từng toán hạng trước để giữ điều kiện xác định của biểu thức gốc.
+    if expr.args:
+        result = expr.func(*(_evaluate_real(arg, substitutions) for arg in expr.args))
+    else:
+        result = substitutions.get(expr, expr)
+    if result.is_real is not True or result.is_finite is not True:
+        raise ValueError("Biểu thức không có giá trị thực hữu hạn.")
+    return result
+
+
+def _value_at(expr, var, at):
+    try:
+        return _evaluate_real(expr, {var: at})
+    except ValueError as exc:
+        raise ValueError(f"Hàm số không có giá trị thực hữu hạn tại {var} = {at}.") from exc
+
+
+def _function_value(data):
+    var, expr = _function(data)
+    at = _real(data["at"])
+    return _compare(_value_at(expr, var, at), _real(data["expected"]), f"Giá trị hàm tại {var} = {at}")
+
+
+def _derivative(data):
+    var, expr = _function(data)
+    order = data.get("order", 1)
+    if type(order) is not int or order not in (1, 2):
+        raise ValueError("Bậc đạo hàm phải là 1 hoặc 2.")
+    return _compare(sp.diff(expr, var, order), _expression(data["expected"]), "Đạo hàm")
+
+
+def _tangent(data):
+    var, expr = _function(data)
+    at = _real(data["at"])
+    line = _expression(data["line"])
+    try:
+        is_line = sp.Poly(line, var, domain=sp.EX).total_degree() <= 1
+    except sp.PolynomialError:
+        is_line = False
+    if line.free_symbols - {var} or not is_line:
+        return False, "Tiếp tuyến cần có dạng y = m*x + b với hệ số thực."
+    height = _value_at(expr, var, at)
+    # Miền giải tích quanh điểm xét đủ để sử dụng công thức đạo hàm.
+    if expr.func is sp.Abs:
+        inside = expr.args[0]
+        if inside.subs(var, at).is_zero is True and sp.diff(inside, var).subs(var, at).is_nonzero is True:
+            return False, "Đạo hàm một phía trái và phải khác nhau tại điểm gấp khúc."
+    for part in sp.preorder_traversal(expr):
+        if part.func is sp.Abs and part.args[0].subs(var, at).is_zero is not False:
+            raise CannotVerify("Cần xét đạo hàm một phía tại điểm gấp khúc.")
+        if part.func is sp.log and part.args[0].subs(var, at).is_positive is not True:
+            raise CannotVerify("Chưa xác định được miền của logarit quanh điểm tiếp xúc.")
+        if part.is_Pow and part.exp.is_integer is not True and part.base.subs(var, at).is_positive is not True:
+            raise CannotVerify("Cần xét tiếp tuyến và miền xác định tại biên của căn thức.")
+    slope = _value_at(sp.diff(expr, var), var, at)
+    on_curve, reason = _compare(height, _value_at(line, var, at), "Tung độ điểm tiếp xúc")
+    if not on_curve:
+        return False, reason
+    return _compare(slope, _value_at(sp.diff(line, var), var, at), "Hệ số góc tiếp tuyến")
+
+
+def _polynomial_roots(data):
+    var, expr = _function(data)
+    try:
+        poly = sp.Poly(expr, var, domain=sp.QQ)
+    except (sp.PolynomialError, sp.CoercionFailed):
+        raise CannotVerify("Chỉ hỗ trợ kiểm tra đủ tập nghiệm của đa thức hệ số hữu tỉ.") from None
+    if poly.is_zero or poly.degree() > 8:
+        raise CannotVerify("Chỉ hỗ trợ đa thức khác 0, bậc tối đa 8.")
+    claimed = data["roots"]
+    if not isinstance(claimed, list) or len(claimed) > 8:
+        raise ValueError("Tập nghiệm phải là danh sách tối đa 8 giá trị.")
+    roots = sp.FiniteSet(*(_real(root) for root in claimed))
+    if any(poly.eval(root).simplify().is_zero is False for root in roots):
+        return False, "Có giá trị được liệt kê không phải nghiệm của phương trình."
+    actual = sp.FiniteSet(*poly.real_roots())
+    if len(actual) != len(roots):
+        return False, f"Phương trình có {len(actual)} nghiệm thực phân biệt."
+    for root in roots:
+        if poly.eval(root).simplify().is_zero is not True:
+            raise CannotVerify("Không xác nhận được giá trị nghiệm ở dạng đã cho.")
+    return True, ""
+
+
+def _binomial_probability(data):
+    n, k = data["n"], data["k"]
+    if type(n) is not int or type(k) is not int or not 0 <= k <= n <= 200:
+        raise ValueError("Cần 0 ≤ k ≤ n ≤ 200, với n và k là số nguyên.")
+    p = _real(data["p"])
+    if (p >= 0) != sp.true or (p <= 1) != sp.true:
+        raise ValueError("Xác suất mỗi phép thử phải thuộc [0, 1].")
+    actual = comb(n, k, exact=True) * p**k * (1 - p)**(n - k)
+    return _compare(actual, _real(data["expected"]), "Xác suất nhị thức")
+
+
+def _substitution(data):
+    expression = _expression(data["expression"])
+    values = data["values"]
+    if not isinstance(values, dict) or any(
+        not isinstance(name, str) or not re.fullmatch(r"[a-z]", name) for name in values
+    ):
+        raise ValueError("values phải là map tên biến sang giá trị.")
+    substitutions = {sp.Symbol(name, real=True): _real(value) for name, value in values.items()}
+    missing = expression.free_symbols - substitutions.keys()
+    if missing:
+        raise ValueError("Thiếu giá trị của biến: " + ", ".join(sorted(map(str, missing))))
+    return _compare(_evaluate_real(expression, substitutions), _real(data["expected"]), "Giá trị biểu thức")
+
+
+def _rational_parts(expr, var):
+    if expr.free_symbols - {var} or expr.has(sp.Function):
+        raise CannotVerify("Cần biểu thức hữu tỉ một biến với hệ số hữu tỉ.")
+    try:
+        numerator, denominator = sp.fraction(sp.cancel(expr))
+        parts = tuple(sp.Poly(part, var, domain=sp.QQ) for part in (numerator, denominator))
+    except (sp.PolynomialError, sp.CoercionFailed):
+        raise CannotVerify("Cần biểu thức hữu tỉ một biến với hệ số hữu tỉ.") from None
+    if max(part.degree() for part in parts) > 4:
+        raise CannotVerify("Phép giải này hỗ trợ tử và mẫu bậc tối đa 4.")
+    return parts
+
+
+_RELATIONS = {
+    "<": sp.Lt, "<=": sp.Le, ">": sp.Gt, ">=": sp.Ge,
+    "=": sp.Eq, "!=": sp.Ne,
+}
+
+
+def _rational_relation(expr, var, relation):
+    if var not in expr.free_symbols:
+        value = _evaluate_real(expr, {})
+        result = _RELATIONS[relation](value, 0)
+        if result not in (sp.true, sp.false):
+            raise CannotVerify("Chưa xác định được dấu của giá trị.")
+        return sp.S.Reals if result == sp.true else sp.S.EmptySet
+
+    numerator, denominator = _rational_parts(expr, var)
+    zeroes = sp.S.Reals if numerator.is_zero else sp.FiniteSet(*numerator.real_roots())
+    poles = sp.FiniteSet(*denominator.real_roots())
+    if relation == "=":
+        return zeroes - poles
+    if relation == "!=":
+        return sp.S.Reals - (zeroes | poles)
+    inequality = _RELATIONS[relation](numerator.as_expr() / denominator.as_expr(), 0)
+    if inequality in (sp.true, sp.false):
+        return (sp.S.Reals - poles) if inequality == sp.true else sp.S.EmptySet
+    try:
+        return sp.solve_univariate_inequality(inequality, var, relational=False)
+    except NotImplementedError:
+        raise CannotVerify("Chưa giải được tập nghiệm bất phương trình.") from None
+
+
+def _expression_domain(expr, var):
+    if expr.free_symbols - {var}:
+        raise CannotVerify("Kiểm định miền xác định cần một biến và hệ số đã biết.")
+    domain = sp.S.Reals
+    # Duyệt từ trong ra ngoài để giữ các mẫu gốc trước khi rút gọn.
+    for part in sp.postorder_traversal(expr):
+        if domain == sp.S.EmptySet:
+            break
+        if part.is_Pow and part.exp.is_negative:
+            base = part.base
+            if base.is_Pow and base.exp == sp.S.Half:
+                base = base.base
+            domain &= _rational_relation(base, var, "!=")
+        elif part.is_Pow and part.exp == sp.S.Half:
+            domain &= _rational_relation(part.base, var, ">=")
+        elif part.func is sp.log:
+            domain &= _rational_relation(part.args[0], var, ">")
+        elif part.func is sp.tan:
+            if var in part.free_symbols:
+                raise CannotVerify("Chưa hỗ trợ miền xác định tuần hoàn của tan.")
+            try:
+                _evaluate_real(part, {})
+            except ValueError:
+                return sp.S.EmptySet
+    return domain
+
+
+def _real_set(data):
+    if not isinstance(data, dict) or not data.keys() <= {"intervals", "points"}:
+        raise ValueError("Tập số thực cần object gồm intervals và/hoặc points.")
+    intervals, points = data.get("intervals", []), data.get("points", [])
+    if not isinstance(intervals, list) or not isinstance(points, list) or len(intervals) + len(points) > 16:
+        raise ValueError("Cần danh sách tối đa 16 khoảng và điểm.")
+    result = sp.FiniteSet(*(_real(point) for point in points))
+    for interval in intervals:
+        lo, hi = interval["lower"], interval["upper"]
+        closed_left, closed_right = interval["left_closed"], interval["right_closed"]
+        if type(closed_left) is not bool or type(closed_right) is not bool:
+            raise ValueError("Hai cờ đóng/mở đầu mút phải là boolean.")
+        if (lo is None and closed_left) or (hi is None and closed_right):
+            raise ValueError("Đầu mút vô cực phải mở.")
+        lo = -sp.oo if lo is None else _real(lo)
+        hi = sp.oo if hi is None else _real(hi)
+        if (lo < hi) != sp.true:
+            raise ValueError("Cận dưới phải nhỏ hơn cận trên. Ghi điểm riêng trong points.")
+        result |= sp.Interval(lo, hi, left_open=not closed_left, right_open=not closed_right)
+    return result
+
+
+def _compare_sets(actual, expected):
+    difference = sp.SymmetricDifference(actual, expected)
+    if difference.is_empty is None:
+        raise CannotVerify("Chưa xác định được hai tập có bằng nhau hay không.")
+    return difference.is_empty, "" if difference.is_empty else f"Tập đúng tính được là {actual}, khác {expected}."
+
+
+def _equation_or_inequality(data, relation):
+    var = _variable(data)
+    left, right = _expression(data["left"]), _expression(data["right"])
+    domain = _expression_domain(left, var) & _expression_domain(right, var)
+    if "domain" in data:
+        domain &= _real_set(data["domain"])
+    # The input domain is computed before subtraction can cancel singularities.
+    actual = domain
+    if domain != sp.S.EmptySet:
+        actual &= _rational_relation(left - right, var, relation)
+    return _compare_sets(actual, _real_set(data["solution"]))
+
+
+def _rational_equation(data):
+    return _equation_or_inequality(data, "=")
+
+
+def _inequality(data):
+    relation = data["operator"]
+    if relation not in ("<", "<=", ">", ">="):
+        raise ValueError("Dấu bất phương trình phải là <, <=, > hoặc >=.")
+    return _equation_or_inequality(data, relation)
+
+
+def _domain_check(data):
+    var, expression = _function(data)
+    actual = _expression_domain(expression, var)
+    return _compare_sets(actual, _real_set(data["solution"]))
+
+
+def _radical_equation(data):
+    var = _variable(data)
+    radicand, other = _expression(data["radicand"]), _expression(data["other"])
+    domain = _expression_domain(radicand, var) & _expression_domain(other, var)
+    if domain != sp.S.EmptySet:
+        domain &= _rational_relation(other, var, ">=")
+    if domain != sp.S.EmptySet:
+        domain &= _rational_relation(radicand - other**2, var, "=")
+    return _compare_sets(domain, _real_set(data["solution"]))
+
+
+def _linear_system(data):
+    names, equations = data["variables"], data["equations"]
+    if not isinstance(names, list) or not 1 <= len(names) <= 4:
+        raise ValueError("Cần từ 1 đến 4 ẩn.")
+    variables = [_variable({"variable": name}) for name in names]
+    if len(set(variables)) != len(variables) or not isinstance(equations, list) or not 1 <= len(equations) <= 6:
+        raise ValueError("Tên ẩn cần phân biệt và hệ cần từ 1 đến 6 phương trình.")
+    expressions = []
+    for equation in equations:
+        sides = [_expression(equation[key]) for key in ("left", "right")]
+        for side in sides:
+            if side.free_symbols - set(variables) or any(
+                part.is_Pow and part.exp.is_negative and part.base.free_symbols
+                for part in sp.preorder_traversal(side)
+            ):
+                raise CannotVerify("Chỉ hỗ trợ hệ tuyến tính với các ẩn đã khai báo và mẫu hằng.")
+            for part in sp.preorder_traversal(side):
+                if not part.free_symbols:
+                    _evaluate_real(part, {})
+        expressions.append(sp.expand(sides[0] - sides[1]))
+    try:
+        matrix, constants = sp.linear_eq_to_matrix(expressions, variables)
+    except NonlinearError:
+        raise CannotVerify("Chỉ hỗ trợ hệ tuyến tính.") from None
+    if any(entry.is_Rational is not True for entry in (*matrix, *constants)):
+        raise CannotVerify("Chỉ hỗ trợ hệ tuyến tính có hệ số hữu tỉ.")
+    result = sp.linsolve((matrix, constants), variables)
+    solution_type = data["solution_type"]
+    if solution_type not in ("none", "infinite", "unique"):
+        raise ValueError("solution_type phải là none, infinite hoặc unique.")
+    if result == sp.S.EmptySet:
+        return solution_type == "none", "Hệ vô nghiệm."
+    solution, = result
+    if any(value.free_symbols for value in solution):
+        return solution_type == "infinite", "Hệ có vô số nghiệm."
+    if solution_type != "unique":
+        return False, "Hệ có nghiệm duy nhất."
+    claimed = data["values"]
+    if not isinstance(claimed, dict) or set(claimed) != set(names):
+        raise ValueError("values phải chứa giá trị của tất cả ẩn.")
+    for name, actual in zip(names, solution):
+        verified, reason = _compare(actual, _real(claimed[name]), f"Giá trị của {name}")
+        if not verified:
+            return False, reason
+    return True, ""
+
+
+def _polynomial_division(data):
+    var = _variable(data)
+    try:
+        dividend, divisor, quotient, remainder = (
+            sp.Poly(_expression(data[key]), var, domain=sp.QQ)
+            for key in ("dividend", "divisor", "quotient", "remainder")
+        )
+    except (sp.PolynomialError, sp.CoercionFailed):
+        raise CannotVerify("Chỉ hỗ trợ chia đa thức một biến với hệ số hữu tỉ.") from None
+    if divisor.is_zero:
+        raise ValueError("Đa thức chia phải khác 0.")
+    actual_quotient, actual_remainder = dividend.div(divisor)
+    correct = (quotient, remainder) == (actual_quotient, actual_remainder)
+    return correct, "" if correct else f"Thương là {actual_quotient.as_expr()}, dư là {actual_remainder.as_expr()}."
+
+
+def _integer_arithmetic(data):
+    values, operation = data["values"], data["operation"]
+    if not isinstance(values, list) or not 2 <= len(values) <= 16 or any(
+        type(value) is not int or not 1 <= value <= 10**9 for value in values
+    ):
+        raise ValueError("Cần từ 2 đến 16 số nguyên dương không quá 10^9.")
+    if operation not in ("gcd", "lcm"):
+        raise ValueError("operation phải là gcd hoặc lcm.")
+    calculate = math.gcd if operation == "gcd" else math.lcm
+    return _compare(sp.Integer(calculate(*values)), _real(data["expected"]), operation)
+
+
+def _percentage(data):
+    base, percent = _real(data["base"]), _real(data["percent"])
+    operation = data["operation"]
+    if operation not in ("of", "increase", "decrease"):
+        raise ValueError("operation phải là of, increase hoặc decrease.")
+    part = base * percent / 100
+    actual = part if operation == "of" else base + (part if operation == "increase" else -part)
+    return _compare(actual, _real(data["expected"]), "Giá trị phần trăm")
+
+
+def _sequence(data):
+    n, kind, target = data["n"], data["kind"], data["target"]
+    if type(n) is not int or not 1 <= n <= 200 or kind not in ("arithmetic", "geometric") or target not in ("term", "sum"):
+        raise ValueError("Cần loại cấp số, n từ 1 đến 200 và target là term hoặc sum.")
+    first = _real(data["first"])
+    step = _real(data["step"])
+    if kind == "arithmetic":
+        term = first + (n - 1) * step
+        actual = term if target == "term" else n * (first + term) / 2
+    elif target == "term":
+        actual = first * step**(n - 1)
+    else:
+        actual = n * first if step == 1 else first * (1 - step**n) / (1 - step)
+    return _compare(actual, _real(data["expected"]), "Kết quả cấp số")
+
+
+def _combinatorics(data):
+    n, k, operation = data["n"], data["k"], data["operation"]
+    if type(n) is not int or type(k) is not int or not 0 <= k <= n <= 200:
+        raise ValueError("Cần 0 ≤ k ≤ n ≤ 200, với n và k là số nguyên.")
+    if operation not in ("combination", "arrangement"):
+        raise ValueError("operation phải là combination hoặc arrangement.")
+    calculate = math.comb if operation == "combination" else math.perm
+    return _compare(sp.Integer(calculate(n, k)), _real(data["expected"]), "Số cách chọn")
+
+
+def _hypergeometric_probability(data):
+    total, marked, draws, hits = (data[key] for key in ("total", "marked", "draws", "hits"))
+    if any(type(value) is not int for value in (total, marked, draws, hits)) or not (
+        0 <= marked <= total <= 200 and 0 <= hits <= draws <= total
+    ):
+        raise ValueError("Cần số lượng nguyên, 0 ≤ marked ≤ total ≤ 200 và 0 ≤ hits ≤ draws ≤ total.")
+    favorable = math.comb(marked, hits) * math.comb(total - marked, draws - hits)
+    return _compare(sp.Rational(favorable, math.comb(total, draws)), _real(data["expected"]), "Xác suất rút không hoàn lại")
+
+
+def _descriptive_statistics(data):
+    values = data["values"]
+    if not isinstance(values, list) or not 1 <= len(values) <= 100:
+        raise ValueError("Cần từ 1 đến 100 giá trị.")
+    frequencies = data.get("frequencies", [1] * len(values))
+    if not isinstance(frequencies, list) or len(frequencies) != len(values) or any(
+        type(frequency) is not int or not 1 <= frequency <= 10000 for frequency in frequencies
+    ):
+        raise ValueError("Mỗi giá trị cần một tần số nguyên dương không quá 10000.")
+    pairs = sorted(zip(map(_real, values), frequencies))
+    total = sum(frequencies)
+    measure = data["measure"]
+    if measure == "median":
+        positions = ((total + 1) // 2, total // 2 + 1)
+        cumulative = 0
+        middle = []
+        for value, frequency in pairs:
+            middle.extend(value for position in positions if cumulative < position <= cumulative + frequency)
+            cumulative += frequency
+        actual = sum(middle) / 2
+    elif measure == "range":
+        actual = pairs[-1][0] - pairs[0][0]
+    elif measure in ("mean", "variance", "std_dev"):
+        mean = sum(value * count for value, count in pairs) / total
+        if measure == "mean":
+            actual = mean
+        else:
+            variance = sum(count * (value - mean)**2 for value, count in pairs) / total
+            actual = variance if measure == "variance" else sp.sqrt(variance)
+    else:
+        raise ValueError("measure phải là mean, median, range, variance hoặc std_dev.")
+    return _compare(actual, _real(data["expected"]), "Thống kê")
+
+
+def _polynomial_integral(data):
+    var, expr = _function(data)
+    try:
+        poly = sp.Poly(expr, var, domain=sp.QQ)
+    except (sp.PolynomialError, sp.CoercionFailed):
+        raise CannotVerify("Chỉ hỗ trợ tích phân đa thức hệ số hữu tỉ.") from None
+    primitive = poly.integrate()
+    actual = primitive.eval(_real(data["upper"])) - primitive.eval(_real(data["lower"]))
+    return _compare(actual, _real(data["expected"]), "Tích phân xác định")
+
+
+_GEOMETRY = ConstraintDispatcher()
+
+
+def _geometry(data):
+    basis = data["basis"]
+    if basis == "illustration":
+        raise CannotVerify("Tọa độ minh họa chưa đủ để kiểm định kết luận hình học.")
+    if basis != "problem_or_derivation":
+        raise ValueError("Cần nêu nguồn tọa độ dùng để kiểm định.")
+    constraint, points = data["constraint"], data["coordinates"]
+    if not isinstance(constraint, dict) or not isinstance(constraint.get("type"), str):
+        raise ValueError("Ràng buộc hình học phải có trường type.")
+    if constraint["type"] not in _GEOMETRY.validators:
+        raise CannotVerify("Chưa có bộ kiểm định cho quan hệ hình học này.")
+    if not isinstance(points, dict) or not points or len(points) > 20:
+        raise ValueError("Cần từ 1 đến 20 điểm tọa độ.")
+    coordinates = {}
+    dimension = None
+    for name, point in points.items():
+        if not isinstance(point, list) or len(point) not in (2, 3):
+            raise ValueError("Tọa độ phải có 2 hoặc 3 thành phần.")
+        if dimension is not None and len(point) != dimension:
+            raise ValueError("Các điểm phải cùng số chiều.")
+        dimension = len(point)
+        vector = np.array([float(_real(component)) for component in point])
+        if not np.isfinite(vector).all() or np.abs(vector).max() > 1e9:
+            raise ValueError("Tọa độ phải hữu hạn và có độ lớn không quá 10^9.")
+        coordinates[name] = tuple(vector.tolist())
+    result = _GEOMETRY.validate(constraint, coordinates, allow_llm=False)
+    if result["status"] == "unsupported":
+        raise CannotVerify(result["reason"])
+    return result["status"] == "verified", result.get("reason", "Quan hệ hình học không thỏa mãn.")
+
+
+_VALIDATORS = {
+    "identity": _identity, "function_value": _function_value, "derivative": _derivative,
+    "tangent": _tangent, "polynomial_roots": _polynomial_roots,
+    "binomial_probability": _binomial_probability, "geometry": _geometry,
+    "substitution": _substitution, "rational_equation": _rational_equation,
+    "inequality": _inequality, "expression_domain": _domain_check,
+    "radical_equation": _radical_equation, "linear_system": _linear_system,
+    "polynomial_division": _polynomial_division, "integer_arithmetic": _integer_arithmetic,
+    "percentage": _percentage, "sequence": _sequence, "combinatorics": _combinatorics,
+    "hypergeometric_probability": _hypergeometric_probability,
+    "descriptive_statistics": _descriptive_statistics, "polynomial_integral": _polynomial_integral,
+}
+
+
+def validate_claims(content, checks):
+    """Chỉ kiểm định các mệnh đề được liên kết với một đoạn trong lời giải."""
+    if not isinstance(checks, list) or not 1 <= len(checks) <= MAX_CHECKS:
+        return [{"claim": "", "status": "failed", "reason": f"Cần từ 1 đến {MAX_CHECKS} mục kiểm định."}]
+    reports = []
+    seen = set()
+    for check in checks:
+        claim, kind, data = ("", "", None)
+        if isinstance(check, dict):
+            claim, kind, data = check.get("claim"), check.get("type"), check.get("input")
+        if not isinstance(claim, str) or not claim.strip() or len(claim) > 500 or claim not in content:
+            reports.append({"claim": "", "status": "failed", "reason": "Mỗi mục phải trích nguyên văn một nhận định cụ thể từ lời giải."})
+            continue
+        if claim in seen:
+            reports.append({"claim": claim, "status": "failed", "reason": "Mục kiểm định bị trùng. Gộp mục trùng và kiểm tra từng nhận định riêng."})
+            continue
+        seen.add(claim)
+        if not isinstance(kind, str) or not kind.strip() or not isinstance(data, dict):
+            status, reason = "failed", "Thiếu loại hoặc dữ liệu kiểm định."
+        elif kind not in _VALIDATORS:
+            status, reason = "unchecked", "Backend chưa có bộ kiểm định tương ứng."
+        else:
+            try:
+                verified, reason = _VALIDATORS[kind](data)
+                status = "verified" if verified else "failed"
+            except CannotVerify as exc:
+                status, reason = "unchecked", str(exc)
+            except KeyError as exc:
+                status, reason = "failed", f"Thiếu trường kiểm định {exc.args[0]}."
+            except (ValueError, TypeError, SyntaxError, ArithmeticError) as exc:
+                status, reason = "failed", str(exc)
+        reports.append({"claim": claim, "status": status, "reason": reason})
+    return reports
+
+
+def answer_validation_report(status, attempts=0, checks=()):
+    passed = sum(check["status"] == "verified" for check in checks)
+    total = len(checks)
+    return {
+        "status": status,
+        "attempts": attempts,
+        "passed": passed,
+        "total": total,
+        "ratio": passed / total if total else None,
+        "checks": list(checks),
+    }

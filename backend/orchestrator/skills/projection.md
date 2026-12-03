@@ -1,0 +1,15 @@
+## Hình chiếu vuông góc (projection)
+
+- Dựng hình chiếu bằng `draw_point`, trường `name` là tên chân chiếu.
+  Khai báo phép dựng trong map `input.constructions`. Ví dụ hình chiếu H
+  của P lên (ABC) dùng
+  `{"name":"H","constructions":{"H":{"construct":"plane_perpendicular_foot","depends_on":["P","A","B","C"],"params":{}}}}`.
+  Với hình chiếu lên đường AB, dùng `perpendicular_foot` với
+  `depends_on=["P","A","B"]`. Thứ tự đầu vào là điểm cần chiếu rồi các
+  điểm xác định đường hoặc mặt.
+- Cung cấp tọa độ của điểm nguồn, dùng điểm hiện có, hoặc khai báo task
+  nguồn trước. Tên điểm trong `constructions.*.depends_on` là tên điểm
+  hình học. Mã task nguồn đặt trong `task.depends_on`. Để backend tính H.
+- Nếu phù hợp, vẽ đoạn PH bằng `draw_line` với `extent="segment"` và
+  phụ thuộc task dựng H. Với yêu cầu tính tọa độ hay khoảng cách, thêm
+  task `answer` dù người dùng không dùng từ “vẽ”.

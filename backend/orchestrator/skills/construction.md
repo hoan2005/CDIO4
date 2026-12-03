@@ -1,0 +1,15 @@
+## Phép dựng điểm (construction)
+
+- Dùng `draw_point` với `input.name` và
+  `input.constructions={tên_điểm:{"construct":loại,"depends_on":[tên_điểm_nguồn],"params":{}}}`.
+  Giữ tọa độ điểm nguồn đã cho trong canvas hoặc task nguồn.
+- Thứ tự điểm nguồn theo phép dựng: midpoint [A,B], line_intersection
+  [A,B,C,D], parallel_point [A,B,P], perpendicular_point [A,B,P] trong 2D
+  hoặc [A,B,P,R] trong 3D, angle_bisector [A,B,C] với đỉnh B và
+  tangent_point [O,D] (3D cần params.plane_normal).
+- Chỉ dựng giao điểm khi các đường cắt nhau. Trong 3D cần phân biệt đường
+  song song, trùng hoặc chéo nhau. Tách task điểm phụ thuộc nếu cần và cho
+  task dùng điểm phụ thuộc vào task dựng. Để backend tính điểm dẫn xuất.
+- Ví dụ constraint `{"type":"midpoint","point":"M","segment":["A","B"]}`,
+  `{"type":"parallel_lines","line_1":["A","B"],"line_2":["C","D"]}` và
+  `{"type":"equal_length","segment_1":["A","B"],"segment_2":["C","D"]}`.

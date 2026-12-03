@@ -1,0 +1,127 @@
+"""Select the application prompts that the planner receives for each request."""
+
+import json
+import re
+from pathlib import Path
+
+
+SKILL_CATALOG = {
+    "cube": "Hình lập phương, kể cả chỉ yêu cầu vẽ một hình mẫu.",
+    "pyramid": "Hình chóp, đáy, đỉnh, đường cao và thiết diện của hình chóp.",
+    "projection": "Hình chiếu vuông góc, chân đường vuông góc trên đường hoặc mặt phẳng.",
+    "construction": "Trung điểm, giao điểm, phân giác, tiếp điểm, dựng điểm song song hoặc vuông góc.",
+    "plane_geometry": "Tam giác, tứ giác, đa giác 2D, đường tròn, elip, hypebol.",
+    "spatial_geometry": "Hình hộp, lăng trụ, khối tròn xoay, mặt cầu, đường và mặt trong Oxyz.",
+    "graphs": "Đồ thị hàm số, tiếp tuyến đồ thị, cực trị, tiệm cận, miền giữa các đường cong.",
+    "statistics": "Biểu đồ, tần số và số liệu ghép nhóm.",
+    "canvas": "Sửa, xóa, đổi màu, đổi nhãn hoặc tham chiếu đối tượng trên canvas.",
+    "algebra_expressions": "Số học, phân số, phần trăm, lũy thừa, căn thức, khai triển, phân tích đa thức, rút gọn và phép chia đa thức.",
+    "equations": "Phương trình đa thức, phân thức, chứa căn, mũ hoặc logarit, và hệ phương trình.",
+    "inequalities": "Bất phương trình, miền xác định, điều kiện của mẫu số, căn và logarit.",
+    "sequences": "Dãy số, cấp số cộng, cấp số nhân, số hạng và tổng.",
+    "counting_probability": "Quy tắc đếm, hoán vị, chỉnh hợp, tổ hợp, xác suất và thống kê tính toán.",
+    "calculus": "Tính đạo hàm, nguyên hàm, tích phân, tiếp tuyến và khảo sát hàm số.",
+}
+
+CALCULATION_SKILLS = frozenset({
+    "algebra_expressions", "equations", "inequalities", "sequences", "counting_probability", "calculus",
+})
+
+CLASSIFIER_PROMPT = """Bạn phân loại yêu cầu cho hệ thống gia sư toán.
+Chỉ trả JSON {"skills":[...]} với các ID lấy từ danh mục dưới đây.
+Đọc yêu cầu, các lượt hội thoại và đối tượng liên quan. Chọn tất cả module cần
+để lập kế hoạch, kể cả phép dựng đi kèm. Chỉ chọn module dùng cho yêu cầu hiện tại.
+Ví dụ yêu cầu vẽ hình lập phương và hình chóp cần ["cube","pyramid"].
+Thiết lập hình chóp rồi hạ hình chiếu lên đáy cần ["pyramid","projection"].
+Yêu cầu chỉ giải toán vẫn chọn skill theo dạng tính. Ví dụ giải hệ tuyến tính
+chọn ["equations"], tìm miền xác định của phân thức chọn ["inequalities"].
+Hỏi định nghĩa hoặc trò chuyện có thể trả {"skills":[]}.
+Bạn chỉ chọn module, chưa lập kế hoạch hay sinh tọa độ.
+""" + json.dumps(SKILL_CATALOG, ensure_ascii=False)
+
+PLANNER_PROMPT = """Bạn lập kế hoạch cho một gia sư toán tiếng Việt. Đọc yêu cầu
+và dữ liệu hội thoại, rồi chỉ trả một JSON theo mẫu sau:
+{"problem_type":"geometry","domains":["geometry"],"needs_visual":true,
+ "visual_dimension":"3d","needs_symbolic_compute":false,
+ "needs_object_reference":false,"target_ref":null,"ambiguous":false,
+ "tasks":[{"id":"task_1","domain":"geometry","operation":"draw_point",
+ "depends_on":[],"input":{"name":"A","coordinates":{"A":[0,0,0]}}}],"notes":[]}
+
+- problem_type thuộc geometry, algebra, calculus, probability, statistics, other,
+  ambiguous. visual_dimension là "2d", "3d" hoặc null. Dùng 3D khi đề có Oxyz
+  hoặc đối tượng không gian. Danh sách tasks có ít nhất một phần tử, mã task duy
+  nhất, depends_on chỉ gồm mã task có thật, không tự trỏ hay tạo vòng.
+- Dùng answer với input.question khi cần giải hoặc giải thích. Yêu cầu vừa vẽ
+  vừa giải cần cả hai loại task, task vẽ không phụ thuộc answer. Cờ
+  needs_symbolic_compute phải là boolean, true khi lời giải cần tính toán hoặc
+  xác minh kết quả cụ thể, false cho lý thuyết, khái niệm và yêu cầu chỉ vẽ.
+- Khi dùng skill tính toán và cần tính, mỗi task answer phải có input.math_context,
+  gồm bốn danh sách chuỗi: givens (dữ kiện gốc, phương trình, hệ số hoặc dãy số),
+  variables (tên biến/ẩn và ý nghĩa), conditions (miền, tham số, đơn vị, làm tròn),
+  goals (kết quả cần tìm, kèm tên từng ý). Giữ các biểu thức trước khi rút gọn,
+  ghi đủ hai vế, dấu và dữ kiện có sẵn. givens và goals phải có ít nhất một mục.
+  Dùng [] cho variables hoặc conditions khi đề không có mục tương ứng.
+- Dùng clarify, ambiguous=true và câu hỏi cụ thể trong notes khi dữ kiện
+  thiết yếu còn thiếu hoặc nhiều cách hiểu làm thay đổi kết quả. Với yêu cầu
+  vẽ hình mẫu, có thể tự chọn bố cục và kích thước minh họa, ghi rõ lựa chọn.
+- Nếu dựng hình, tái sử dụng các điểm có liên quan trong geometry_model.
+  input.coordinates là map tên điểm sang 2 hoặc 3 số, nhất quán số chiều.
+  Giữ tọa độ người dùng cho, khai báo input.coordinate_control theo dạng
+  {"point_A":{"source":"user","fixed":false,"editable":true}}. Tọa độ ứng viên
+  mới dùng source="llm". Ghi quan hệ thực sự được đề cho vào constraints.
+  Dùng constructions cho điểm phụ có công thức dựng. Task dùng điểm từ task
+  khác cần depends_on đúng nguồn.
+- Với hình phác, ghi drawing_mode="sketch", lưu số đo đề cho trong
+  sketch_measurements. Ví dụ {"type":"length","points":["A","B"],"value":9}.
+  Giữ tương quan cạnh và góc. Với tọa độ, đồ thị và yêu cầu vẽ đúng tỷ lệ,
+  dùng tọa độ chính xác. Áp dụng quy tắc riêng của loại hình nếu có.
+- Với số đo/nhãn đề cho, dùng input.measurement_labels. Ví dụ
+  {"kind":"length","points":["A","B"],"text":"9 cm"} hoặc
+  {"kind":"angle","points":["A","B","C"],"text":"60°"}. Giữ tên điểm, đơn vị và dấu.
+- draw_point dùng name và coordinates, hoặc tham chiếu tên điểm đã có hay
+  được dựng. draw_line dùng points gồm hai tên với extent="segment" hoặc
+  "infinite". Dùng draw_angle với ba tên điểm, đỉnh góc ở giữa và right_angle
+  nếu đề cho góc vuông. draw_equal_segments dùng segments gồm các cặp tên.
+  Vẽ các đối tượng liên quan đến đề, giữ JSON gọn và notes bằng tiếng Việt.
+"""
+
+# These patterns are only used if the classifier fails. The application owns
+# the registry and never loads a path supplied directly by the model.
+_FALLBACK_PATTERNS = {
+    "cube": r"hình\s+lập\s+phương|\bcube\b",
+    "pyramid": r"hình\s+chóp|\bpyramid\b|\btứ\s+diện\b",
+    "projection": r"hình\s+chiếu|chân\s+đường|\bchiếu\b|\bprojection\b",
+    "construction": r"trung\s+điểm|giao\s+điểm|phân\s+giác|tiếp\s+điểm|song\s+song|vuông\s+góc",
+    "plane_geometry": r"tam\s+giác|tứ\s+giác|hình\s+vuông|hình\s+chữ\s+nhật|hình\s+thang|hình\s+bình\s+hành|đa\s+giác|đường\s+tròn|elip|hypebol",
+    "spatial_geometry": r"oxyz|mặt\s+phẳng|hình\s+hộp|lăng\s+trụ|hình\s+nón|hình\s+trụ|mặt\s+cầu|không\s+gian",
+    "graphs": r"đồ\s+thị|hàm\s+số|tiệm\s+cận|cực\s+trị|parabol",
+    "statistics": r"biểu\s+đồ|tần\s+số|ghép\s+nhóm",
+    "canvas": r"canvas|đổi\s+màu|xóa|xoá|đổi\s+nhãn|di\s+chuyển|đối\s+tượng",
+    "algebra_expressions": r"rút\s+gọn|khai\s+triển|đa\s+thức|phân\s+số|căn\s+thức|phần\s+trăm|ước\s+chung|bội\s+chung|lũy\s+thừa",
+    "equations": r"(?<!bất\s)phương\s+trình|tìm\s+nghiệm",
+    "inequalities": r"bất\s+phương\s+trình|bất\s+đẳng\s+thức|miền\s+xác\s+định|điều\s+kiện\s+xác\s+định",
+    "sequences": r"dãy\s+số|cấp\s+số|số\s+hạng",
+    "counting_probability": r"xác\s+suất|hoán\s+vị|chỉnh\s+hợp|tổ\s+hợp|trung\s+vị|trung\s+bình|phương\s+sai|tần\s+số",
+    "calculus": r"đạo\s+hàm|nguyên\s+hàm|tích\s+phân|khảo\s+sát\s+hàm\s+số",
+}
+
+
+def validate_skill_selection(result):
+    selected = result.get("skills") if isinstance(result, dict) else None
+    if not isinstance(selected, list) or any(
+        not isinstance(skill, str) or skill not in SKILL_CATALOG for skill in selected
+    ):
+        raise ValueError("Kết quả phân loại cần danh sách skills thuộc danh mục.")
+    return list(dict.fromkeys(selected))
+
+
+def match_planning_skills(message):
+    return [skill for skill, pattern in _FALLBACK_PATTERNS.items() if re.search(pattern, message, re.I)]
+
+
+def build_planner_prompt(selected, operations):
+    parts = [PLANNER_PROMPT, "Operation hợp lệ: " + ", ".join(sorted(operations)) + "."]
+    directory = Path(__file__).with_name("skills")
+    for skill in selected:
+        parts.append((directory / f"{skill}.md").read_text(encoding="utf-8").strip())
+    return "\n\n".join(parts)

@@ -1,0 +1,10 @@
+hãy sửa lại hje thống theo các yêu cầu sau :
+API GRop modle gpt đưa ra câu trả lời quá ngắn gon trong khi đó hệ thống hướng đến việc trả lời đẻ cho học tự học nên cần chi tiết và dẫn dắt hơn
+ở luồng câu trả lời anwser( áp dụng cho cả answer bài hình và bài chỉ có mỗi answer) , llm nhiệm vụ của nó ngoài việc sinh cau trả lời thì nên trích ra các ý công thức cần backend kiểm tra
+ví dụ câu trar lời nó có biểu diển d là đường tiêp tiếp tuyến của f(x) thì cần cần có đầu ra để backend sủ dụng các hàm (sử dụng sympy numpy, scipy ) để kddiemr định nếu tất 
+cả r thảo mãn thì mới cho lấy kết quả cuart llm đó hiện thiệt lên nếu sai thfi đưa ra lỗi sai mà backend bắt đc bảo nó sinh lại và kiểm tra lại ,vòng lặp như vậy tầm 3 lần nếu ko thỏa thì tra về bạn hãy gửi lại cau hỏi
+trường hợp không có bộ validate  tương ứng với llm thì cho vượt qua nhưng khi hiện câu trả lời phải phải có mục ý a vẫn chưa được kiểm định bạn có thể dùng cong cụ khác đẻ kiểm tra
+và mỗi câu trả lwoif cần đó tỷ lệ mà backend kiểm định( bằng số backend keiemr định vượt qua trên tổng số validate cần kiểm đinh)
+và ở đây heienj tại hệ thống đang dùng GPT 20B để sinh cau trả lời , bạn có thể dùng model này sinh thêm các validate trong cùng 1 lần gọi API đó hoăc GPt trả lời  xoong đưa qua gemini đưa ra các kiểm định ( cái này thì tùy bạn phải test đẻ chọn cach tối ưu) 
+và cần phân biệt các câu hỏi nếu chỉ là nêu định nghĩa , tính chất , thuần lý thuyết thì không cần sinh bộ kiểm định ( cái này dựa vào lúc lập plan có mục 'needs_symbolic_compute', có nghĩa là càn phải có tính toán)
+và nhớ hãy bổ sung các hàm kiểm định cho câu trả lời

@@ -1,0 +1,238 @@
+--- báo cáo tiến độ ------
++ giải các bài tập trực tiếp bằng mô hình ngôn ngữ lớn
++ LLM hỗ trợ bóc tất các ràng buộc hình học đưa ra  các tạo độ mẫu sau đó backend sẽ tính toán lại
++ workflow :
+1) gửi request lên 
+2) kiểm tra question có phải yêu cầu xóa hay không
+3) cho vào lmm đẻ xác định plan
+
+{'problem_type': 'geometry', 
+'domains': ['geometry'], 
+'needs_visual': True, 
+'visual_dimension': '3d', 
+'needs_symbolic_compute': False, 
+'needs_object_reference': False, 
+'target_ref': None, 
+'ambiguous': False, 
+'tasks': [{'id': 'task_1', 'domain': 'geometry', 'operation': 'draw_cube', 'depends_on': [], 'input': {'role': 'original', 'style': {'color': '#2563eb', 'line_style': 'solid'}, 'vertices': ['A', 'B', 'C', 'D', "A'", "B'", "C'", "D'"], 'coordinates': {'A': [0, 0, 0], 'B': [4, 0, 0], 'C': [4, 4, 0], 'D': [0, 4, 0], "A'": [0, 0, 4], "B'": [4, 0, 4], "C'": [4, 4, 4], "D'": [0, 4, 4]}, 'coordinate_control': {'point_A': {'source': 'llm', 'fixed': False, 'editable': True}, 'point_B': {'source': 'llm', 'fixed': False, 'editable': True}, 'point_C': {'source': 'llm', 'fixed': False, 'editable': True}, 'point_D': {'source': 'llm', 'fixed': False, 'editable': True}, "point_A'": {'source': 'llm', 'fixed': False, 'editable': True}, "point_B'": {'source': 'llm', 'fixed': False, 'editable': True}, "point_C'": {'source': 'llm', 'fixed': False, 'editable': True}, "point_D'": {'source': 'llm', 'fixed': False, 'editable': True}}, 'constraints': [{'type': 'cube', 'points': ['A', 'B', 'C', 'D', "A'", "B'", "C'", "D'"]}]}}], 'notes': ["Vẽ hình lập phương ABCD.A'B'C'D' với cạnh bằng 4."]}
+
+4) nếu ambiguous là true thì đưa lên hội thoại Bạn có thể nói rõ hơn yêu cầu được không?
+5) nếu đây là câu toán thuần thì sẽ lấy kết quả llm  trả về luôn
+6) nếu có task vẽ thì sẽ lọc ra các task vẽ và sắp xếp các task khoong phụ thuộc chạy trước các task phụ thuộc chạy sau ( mục đích  của việc lọc là đẻ chọn tọa độ ok rồi mới giải)
+7) kiểm tra các validate , kiếm tra các 
+Kiểm tra điểm trùng tên mà khác tọa độ	✅ Nhưng chỉ giữa các task trong cùng request (declared_by_task, 834-842, ngưỡng 1e-6). Với điểm đã có trên canvas thì ngược lại: không báo lỗi, canvas thắng — task mới bị bỏ qua tọa độ (830-833), trừ operation="update_object".
+Kiểm tra điểm đã có tọa độ hay chưa	✅ Nhưng chỉ ở bước construction (252-262): điểm chưa có → dựng; đã có + source=llm/state → tính lại; đã có + user/không rõ nguồn → giữ nguyên (skipped_existing). Không phải một pass quét toàn cục.
+Tính tọa độ điểm phụ thuộc	✅ ConstructionSolver.solve lặp theo depends_on (264-373), fail/thiếu điểm → dừng cả request (951-979).
+Kiểm tra constraint	✅ Nhưng diễn ra sau khi mọi construction của mọi task xong, một lần cho toàn bộ constraint (992-1013), không phải per-task.
+Tính lại tọa độ để thỏa constraint	✅ Gồm 2 lớp: scipy least_squares (dịch điểm, tối thiểu thay đổi, chỉ trên relevant_names) rồi validate_and_repair dispatch + CoordinateRepair lặp.
+8) gọi đến hàm dựng hình đẻ trả về cho client ( hàm dựng hình này bản chất là trả về các tọa độ theo chauanr của kanvas và three.js
+
+LLM trả plan chứa coordinates ban đầu cho các điểm.
+_validate_geometry_tasks gom tọa độ từ state canvas + tọa độ LLM trong tasks.
+Nếu có constructions, ConstructionSolver sẽ tính thêm tọa độ các điểm phụ thuộc từ dữ liệu đã có.
+Nếu có constraints, geometry_solver_pipeline.solve_and_validate sẽ giải/sửa tọa độ để thỏa constraint; repair có thể thay đổi tọa độ LLM.
+Nếu không có constraints, backend dùng tọa độ hiện có (bao gồm LLM) và không ép giải lại.
+Với task update_object, backend có logic không cho task mới ghi đè âm thầm tọa độ đã có trên canvas, trừ khi là update.
+
+vậy cho bên trong các file của thưu mục geomery_validator đang làm gì
+
+
+
+construction_solver.py (~820 dòng)	
+Tính tọa độ điểm phụ thuộc từ spec constructions (midpoint, point_on_line, perpendicular_foot, plane_perpendicular_foot, line_intersection/intersection, parallel_point, perpendicular_point, angle_bisector, tangent_point). Giải theo dependency (while pending), có _expand_dependency đổi tên đường "AB" → ["A","B"], tôn trọng nguồn điểm (user không bị ghi đè, llm/state được tính lại), trả needs_llm cho phép dựng chưa đăng ký thay vì đoán. Có register() để thêm phép dựng.
+geometry_model.py	
+Chỉ mục điểm/object chuẩn từ canvas_objects (object_points, build_geometry_model), xây graph phụ thuộc dependents, ghi tọa độ ngược vào object (apply_point_coordinates), và recompute_dependents — tính lại điểm dựng khi một điểm bị kéo, phục vụ tương tác canvas.
+constraint_normalizer.py (~169 dòng)	
+Chuyển constraint "người" (schema LLM: segment_length, right_triangle, isosceles_triangle, circle_radius, parallel_lines với line_1/line_2, midpoint với segment...) sang dạng solver chuẩn hoá (type, points, value). Phân loại solver vs validation_only (vd point_on_segment, ellipse_*, type lạ). Xác định hard_anchors theo control (source=user, fixed=true, editable=false). Có add_minimal_anchors chống trôi hệ (gauge).
+coordinate_solver_controller.py (~119 dòng)
+Chọn backend theo số chiều, chuẩn hóa → (tùy chọn) native → fallback số. Kiểm tra output solver (đúng số chiều, hữu hạn, hard anchor không bị xê dịch > 1e-7). Không kết luận đúng chỉ vì solver success — bắt buộc qua validator.
+scipy_constraint_adapter.py (~159 dòng)
+Backend số mặc định: scipy.optimize.least_squares. Biến = mọi điểm không bị hard-anchor; residual cho distance, midpoint, coincident, collinear, parallel/perpendicular_lines, equal_length, horizontal/vertical, angle, point_on_line, perpendicular_line_plane, angle_between_planes, gauge anchor. Fail-closed với type lạ; báo underconstrained_possible, max_residual.
+plane_gcs_adapter.py (~82 dòng)	Adapter native 2D (planegcs). Chỉ 2D, map constraint rõ ràng, thiếu thư viện/API → lỗi dependency_missing/api_mismatch, không bỏ qua constraint. Hiện chưa bật (prefer_native=False).
+py_slvs_adapter.py (~86 dòng)	Adapter native 3D (binding SolveSpace py_slvs), fail-closed, khác biệt API giữa các bản build → trả api_mismatch. Cũng chưa bật mặc định.
+constraint_dispatcher.py (~809 dòng)	Trái tim kiểm định: mỗi loại constraint có hàm check Python thuần (check_perpendicular_lines, check_midpoint, check_segment_length, check_point_on_segment, check_circle_radius, check_ellipse_parameters...). validate() ưu tiên Python; chỉ fallback LLM khi không có validator Python; status chuẩn hoá verified / failed / unsupported / uncertain / llm_supported. Đánh dấu llm_supported khác verified. validate_many() kiểm tra cả alias point_X bị mâu thuẫn.
+coordinate_repair.py (~233 dòng)	Tạo phương án tọa độ mới khi có constraint failed. Gọi repair_provider (thực tế là LLM Orchestrator, xuly_chatbot.py:460). Chặn tuyệt đối: sửa điểm fixed/editable=false/source=user, sửa điểm không tồn tại, output NaN/Infinity/sai số chiều, hoặc gỡ khóa điểm. Không tự đoán nếu không có provider.
+geometry_validation_controller.py (~594 dòng)	Vòng lặp điều phối: validate toàn bộ constraint → nếu có failed thì CoordinateRepair → chuẩn hóa/kiểm tra đề xuất → merge constraint (_merge_constraints, không âm thầm xóa) → validate lại, tối đa max_repair_attempts+1. Trả validation_level (python_verified / mixed_llm / incomplete / failed / not_required) + repair_history. Không ghi StateManager.
+geometry_solver_pipeline.py (53 dòng)	Ghép 2 bước: CoordinateSolverController.solve → GeometryValidationController.validate_and_repair. Trả stage (coordinate_solver / geometry_validation / validated) để caller biết fail ở đâu.
+__init__.py	Chỉ docstring, không export gì.
+
+PlaneGCS và py_slvs làm việc trực tiếp với các thực thể hình học (điểm, đoạn thẳng, cung tròn, mặt phẳng...) và ràng buộc hình học (song song, vuông góc, tiếp tuyến, bằng nhau, cố định khoảng cách/góc...).
+
+Với SciPy (ví dụ scipy.optimize.least_squares hoặc root), bạn phải tự biến mọi ràng buộc thành hàm phương trình/sai số toán học và tự quản lý biến tọa độ. Khi số lượng hình và ràng buộc tăng lên, việc ghép biến và đạo hàm/jacobian dễ rối và dễ sai.
+ca
+
+--- Luồng sinh và kiểm định lời giải toán ---
+
+1. Hướng dẫn tự học và phân loại
+- controller/final_answer_prompt.py điều chỉnh prompt Groq GPT để giải thích vì
+  sao chọn phương pháp, nhắc điều kiện của công thức, trình bày phép thế và
+  biến đổi, giải từng ý, nêu đáp số và hướng dẫn thử lại. Nội dung hiển thị
+  vẫn dùng Markdown và LaTeX.
+- orchestrator/prompt.py hướng dẫn cả Gemini và Groq lập kế hoạch với cờ
+  needs_symbolic_compute. Cờ true cho bài cần tính toán hoặc kiểm tra kết quả
+  cụ thể, kể cả bài cần vẽ. Cờ false cho định nghĩa, tính chất, lý thuyết
+  thuần túy và thao tác canvas. orchestrator/orchestrator.py kiểm tra kiểu
+  boolean của cờ trong JSON, mặc định false nếu plan cũ thiếu trường này.
+- orchestrator/llm_client.py dành 8192 completion tokens cho bước sinh lời giải
+  qua Groq và cho GPT-OSS dùng mức suy luận mặc định. Adapter GPT-OSS gửi
+  include_reasoning=false theo tài liệu API. Model được chọn qua biến môi
+  trường GROQ_MODEL_GPT. Cấu hình trong dự án là openai/gpt-oss-120b và có thể
+  chạy với openai/gpt-oss-20b qua cùng adapter. Gemini vẫn là model dự phòng.
+  Tài liệu Groq https://console.groq.com/docs/reasoning
+  Giới hạn model https://console.groq.com/docs/models
+
+2. Lời giải và dữ liệu kiểm định
+- controller/xuly_chatbot.py dùng cùng một bước sinh lời giải cuối cho bài chỉ
+  có answer và bài có hình. Với cờ true, model trả JSON gồm content và checks
+  trong một lần gọi thông thường. Mỗi mục gồm claim trích nguyên văn lời giải,
+  type và input chứa dữ kiện, biểu thức, kết quả cần kiểm tra.
+- Backend chạy từng mục đã trích bằng bộ kiểm định tương ứng. Nếu một mục
+  sai, thiếu dữ liệu hoặc không khớp trích dẫn, backend gửi lỗi cụ thể cho
+  model để sinh lại toàn bộ lời giải và danh sách kiểm định. Một kết luận đã
+  bị bác bỏ mà vẫn xuất hiện nguyên văn cần được kiểm tra lại. Có tối đa ba
+  vòng sinh và kiểm định, tính cả lần đầu. Việc gọi lại do lỗi kết nối hoặc
+  chuyển model dự phòng thuộc cơ chế gọi API riêng.
+- Nếu đến hết lượt vẫn có lỗi, học sinh nhận yêu cầu gửi lại câu hỏi. Lời
+  giải bị bác bỏ không xuất hiện trong tin nhắn và lịch sử. Bài có hình vẫn
+  nhận dữ liệu canvas đã dựng, quá trình sinh lại lời giải không dựng lại hình.
+- Nếu chỉ có mục chưa thể kiểm định, lời giải được hiển thị kèm danh sách
+  từng mục và lý do. Với cờ false, model chỉ sinh nội dung giải thích.
+
+3. Bộ kiểm định và công nghệ
+- math_engine/answer_validation.py dùng SymPy kiểm tra đẳng thức trên miền
+  chung, giá trị hàm, đạo hàm bậc một hoặc hai và tập nghiệm thực đầy đủ của
+  đa thức hệ số hữu tỉ bậc tối đa tám. Với tiếp tuyến dạng y=m*x+b, hệ thống
+  kiểm tra điểm có thuộc đồ thị và đường thẳng, hàm xác định tại điểm đó và
+  hệ số góc khớp đạo hàm. Một số điểm biên cần kiểm tra một phía được đánh
+  dấu chưa kiểm định.
+- Dùng scipy.special.comb và số hữu tỉ của SymPy để tính xác suất nhị thức
+  chính xác khi đã biết n, k, p. Dùng NumPy kiểm tra tọa độ hữu hạn và đúng
+  số chiều, rồi gọi ConstraintDispatcher hiện có để xác minh độ dài, trung
+  điểm, vuông góc, song song, góc và các quan hệ hình học được hỗ trợ. Tọa độ
+  chỉ dùng để minh họa được đánh dấu chưa kiểm định.
+- Biểu thức được đọc qua AST của Python và chuyển thành đối tượng SymPy từ
+  danh sách phép toán, biến và hàm đã định nghĩa. Giới hạn độ dài, số nút AST
+  và lũy thừa lồng nhau để giới hạn khối lượng tính toán.
+
+4. API và hiển thị
+- API /chat và /chat/stream trả message.answer_validation gồm status,
+  attempts, passed, total, ratio và checks. Tỷ lệ là số mục backend xác nhận
+  đạt chia tổng số mục cần kiểm định, bao gồm các mục chưa kiểm định trong mẫu
+  số. Ví dụ một mục đạt và một mục chưa kiểm định cho 1/2 = 50%. Khi tổng
+  bằng 0, ratio là null. Với lời giải bị từ chối, API giữ số liệu của vòng
+  cuối và bỏ chi tiết các mệnh đề trong bản nháp.
+- fontend/src/types/index.ts khai báo kiểu dữ liệu và
+  fontend/src/components/chat/ChatMessage.tsx hiển thị tỷ lệ cùng danh sách
+  các ý chưa được kiểm định, có hỗ trợ KaTeX cho công thức. Với lý thuyết,
+  giao diện ghi câu trả lời không cần kiểm định tính toán.
+- Tỷ lệ đo những mệnh đề LLM đã trích. Backend kiểm tra nội dung toán học từ
+  dữ liệu kèm theo. Độ bao phủ của phần trích và việc dữ kiện đã được trích
+  đúng từ đề vẫn phụ thuộc vào LLM.
+
+5. Kết quả kiểm thử và lựa chọn cách gọi model
+- Chạy đối chiếu mô phỏng ba bài (tiếp tuyến, nghiệm đa thức, độ dài đoạn
+  thẳng) bằng cùng bộ dữ liệu. Cách GPT trả lời giải và checks cùng lúc cần
+  3 lượt gọi. Cách GPT trả lời rồi Gemini trích checks cần 6 lượt gọi.
+  Hai cách cùng có 3 mục được backend xác nhận đạt trong dữ liệu mô phỏng.
+  Chọn cách gộp vì giảm lượt gọi. Môi trường kiểm thử chưa cấu hình
+  GROQ_API_KEY hoặc GEMINI_API_KEY nên chưa đo được chất lượng trích xuất,
+  độ chi tiết lời giải hay độ trễ của API thật.
+- backend/test/test_answer_validation.py bổ sung 9 ca kiểm thử cho hai
+  luồng answer, lỗi tiếp tuyến, miền xác định, tập nghiệm thiếu, thử lại,
+  mệnh đề chưa kiểm định và câu lý thuyết.
+- Chạy toàn bộ suite backend 73 ca, gồm 72 ca đạt và một ca live được bỏ qua.
+  Trong sandbox dùng nhịp đánh thức vòng lặp asyncio từ trình chạy test vì
+  socket đánh thức giữa các luồng bị chặn. Build frontend bằng npm run build
+  và test frontend hiện có đều đạt.
+
+
+--- Dựng hình lập phương khi kế hoạch thiếu danh sách đỉnh ---
+
+- orchestrator/prompt.py bổ sung schema draw_cube với input.side_length cho
+  yêu cầu chỉ cho độ dài cạnh. Ví dụ “vẽ hình lập phương cạnh =5” có thể
+  lập task draw_cube với input {"side_length":5}.
+- orchestrator/orchestrator.py dùng Python để chuẩn hóa task trước khi chạy
+  bộ kiểm tra ràng buộc hình học. Khi chỉ có độ dài cạnh, backend dựng
+  tám tọa độ từ hai hình vuông tương ứng, dùng tên đỉnh do plan cung cấp hoặc
+  mặc định ABCD.A'B'C'D'. Với câu lệnh vẽ đơn giản như ví dụ, backend lấy số
+  đo trực tiếp từ câu hỏi. Nếu plan chỉ có đủ tám tọa độ, backend suy danh
+  sách đỉnh từ tên tọa độ. Với hình mới không có tham chiếu điểm, backend
+  chọn bộ tên khác nếu canvas đang dùng những tên mặc định.
+- fontend/src/components/canvas/Canvas3D.tsx dùng thứ tự đỉnh để vẽ đủ 12
+  cạnh bằng React và Three.js khi bộ tên tùy chỉnh chỉ khớp một phần quy
+  ước đặt tên mặc định.
+- backend/test/test_canvas_planning_features.py kiểm thử câu hỏi mẫu với
+  plan thiếu đỉnh, thiếu độ dài cạnh và ghi nhầm độ dài. Kiểm thử xác nhận
+  canvas nhận hình 3D có 8 đỉnh và cả 12 cạnh dài đúng 5. Có thêm ca giữ
+  tọa độ của plan cũ và từ chối cạnh không hợp lệ trước khi thực thi.
+- Kết quả lần sửa này gồm 75 ca backend đạt, một ca live được bỏ qua. Test
+  frontend hiện có và build TypeScript/Vite đều đạt.
+
+
+--- Planning Agent chọn prompt theo dạng bài ---
+
+- Luồng chat gửi đề, ngữ cảnh hội thoại và thông tin canvas cho Gemini ở
+  bước nhận diện. Gemini trả JSON gồm danh sách ID module cần dùng.
+  orchestrator/planning_skills.py kiểm tra ID theo danh mục và bỏ mục
+  trùng. Nếu Gemini lỗi hoặc trả sai schema, Python nhận diện một số dạng
+  rõ ràng bằng biểu thức chính quy rồi chuyển sang planner.
+- Planner nhận quy tắc JSON dùng chung và chỉ nội dung các module đã chọn
+  trong orchestrator/skills/. Ví dụ một đề có cả lập phương, hình chóp và
+  hình chiếu dùng cube.md, pyramid.md và projection.md. Các dạng còn lại
+  có module cho hình học phẳng, hình học không gian, phép dựng, đồ thị,
+  thống kê và canvas. Có thể chỉnh từng file Markdown độc lập. Prompt
+  dài cũ được lưu làm tài liệu tham chiếu. Luồng vận hành dùng prompt đã
+  ghép theo yêu cầu hiện tại.
+- Planner dùng Gemini trước và Groq làm dự phòng theo cấu hình hiện có.
+  Bình thường nhận diện và lập kế hoạch cần hai lượt gọi LLM, chưa tính
+  bước giải bài. Giao diện hiển thị riêng bước nhận diện và lập kế hoạch
+  bằng thông tin tiến độ từ API.
+- validate_plan là hàm kiểm tra Python được backend tự gọi sau mỗi kế
+  hoạch, trước khi vẽ. Hàm kiểm tra schema, vòng phụ thuộc, danh sách
+  đỉnh và điểm nguồn của lập phương/hình chóp. Khi bị từ chối, lần gọi
+  kế tiếp nhận nội dung lỗi cụ thể để sửa JSON. Plan hợp lệ tiếp tục
+  qua bộ dựng điểm, kiểm tra ràng buộc và thực thi hiện có.
+- Lệnh chỉ vẽ lập phương lấy cạnh trực tiếp từ câu hỏi nếu có số đo.
+  Lệnh vẽ lập phương không chỉ định cạnh dùng cạnh 1 để minh họa. Mẫu
+  Python dựng đủ 8 đỉnh và giữ nhãn số đo nếu được cung cấp. Nếu planner
+  liên tục trả plan sai cho lệnh đơn giản này, backend dùng mẫu đó.
+- Kiểm thử giả lập kiểm tra đề có ba module, từ chối plan thiếu điểm,
+  phản hồi lỗi, vẽ hình và dựng chân chiếu, phương án dự phòng khi kết
+  quả nhận diện sai và trường hợp vẽ lập phương không cho kích thước.
+  Bộ backend có 79 ca đạt và một ca gọi API thật được bỏ qua. Frontend
+  build và test đạt. Môi trường thiếu khóa Gemini và Groq nên chưa đo
+  được độ chính xác phân loại và độ trễ trên API thật.
+
+
+--- Skill đại số và bộ kiểm định lời giải phổ thông ---
+
+- Bổ sung sáu file hướng dẫn trong orchestrator/skills/ cho biểu thức và
+  số học, phương trình và hệ, bất phương trình và miền xác định, dãy số,
+  tổ hợp và xác suất, giải tích THPT. Gemini chọn các module liên quan
+  cùng với skill vẽ hình nếu đề cần cả hai. Python có quy tắc nhận diện
+  theo từ khóa khi bước phân loại lỗi.
+- Với bài tính có dùng các skill mới, mỗi task answer mang math_context
+  gồm givens, variables, conditions và goals. Backend kiểm tra kiểu dữ
+  liệu và yêu cầu ít nhất một dữ kiện cùng một mục tiêu. Planner nhận
+  phản hồi và lập lại nếu thiếu. Controller chuyển phần này cùng đề gốc
+  vào prompt sinh lời giải ở cả bài có hình lẫn bài không có hình.
+- math_engine/answer_validation.py bổ sung 14 loại kiểm định bằng SymPy
+  và thư viện chuẩn math của Python. Các loại mới gồm thế nhiều biến,
+  phương trình hữu tỉ, phương trình có một căn, bất phương trình, miền
+  xác định, hệ tuyến tính, chia đa thức, ƯCLN/BCNN, phần trăm, cấp số cộng
+  và cấp số nhân, tổ hợp/chỉnh hợp, xác suất rút không hoàn lại, thống kê
+  mô tả và tích phân xác định đa thức.
+- Bài tập nghiệm được đối chiếu theo tập điểm và khoảng với cận mở/đóng.
+  Các mẫu ban đầu được xét trước khi rút gọn biểu thức. Bộ kiểm định căn
+  loại nghiệm ngoại lai của dạng sqrt(u)=v bằng điều kiện v không âm.
+  Bộ hệ tuyến tính kiểm tra đủ các ẩn nếu nghiệm duy nhất. Với hệ vô số
+  nghiệm, bộ kiểm định xác nhận số lượng nghiệm.
+- Phạm vi bộ giải hữu tỉ là một biến, hệ số hữu tỉ và tử/mẫu bậc tối đa
+  bốn ở bước kiểm định tập nghiệm. Với miền chứa tan tuần hoàn, họ nghiệm
+  tham số hoặc dạng ngoài bộ hỗ trợ, hệ thống có thể ghi nhận chưa kiểm
+  định. Điều kiện và dữ kiện giải vẫn cần được trích đúng từ đề.
+- Bổ sung kiểm thử từng loại mới, gồm nghiệm ngoại lai, mẫu bị triệt tiêu,
+  cận đóng/mở, hệ có vô số nghiệm và phép thống kê có tần số. Kiểm thử
+  luồng chat xác nhận phản hồi lỗi khi plan thiếu math_context, chuyển
+  dữ kiện qua bước answer và chuyển cả khi đề có hình. Kết quả toàn bộ
+  backend gồm 87 ca đạt và một ca API thật được bỏ qua.
