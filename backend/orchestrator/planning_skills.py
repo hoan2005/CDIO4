@@ -12,7 +12,7 @@ SKILL_CATALOG = {
     "construction": "Trung điểm, giao điểm, phân giác, tiếp điểm, dựng điểm song song hoặc vuông góc.",
     "plane_geometry": "Tam giác, tứ giác, đa giác 2D, đường tròn, elip, hypebol.",
     "spatial_geometry": "Hình hộp, lăng trụ, khối tròn xoay, mặt cầu, đường và mặt trong Oxyz.",
-    "graphs": "Đồ thị hàm số, tiếp tuyến đồ thị, cực trị, tiệm cận, miền giữa các đường cong.",
+    "graphs": "Vẽ hoặc đọc đồ thị hàm số, đánh dấu cực đại/cực tiểu, vẽ tiếp tuyến, tiệm cận và miền phẳng.",
     "statistics": "Biểu đồ, tần số và số liệu ghép nhóm.",
     "canvas": "Sửa, xóa, đổi màu, đổi nhãn hoặc tham chiếu đối tượng trên canvas.",
     "algebra_expressions": "Số học, phân số, phần trăm, lũy thừa, căn thức, khai triển, phân tích đa thức, rút gọn và phép chia đa thức.",
@@ -20,7 +20,7 @@ SKILL_CATALOG = {
     "inequalities": "Bất phương trình, miền xác định, điều kiện của mẫu số, căn và logarit.",
     "sequences": "Dãy số, cấp số cộng, cấp số nhân, số hạng và tổng.",
     "counting_probability": "Quy tắc đếm, hoán vị, chỉnh hợp, tổ hợp, xác suất và thống kê tính toán.",
-    "calculus": "Tính đạo hàm, nguyên hàm, tích phân, tiếp tuyến và khảo sát hàm số.",
+    "calculus": "Tính đạo hàm, nguyên hàm, tích phân, phương trình tiếp tuyến, cực đại/cực tiểu, đơn điệu, GTLN/GTNN và khảo sát hàm số.",
 }
 
 CALCULATION_SKILLS = frozenset({
@@ -35,6 +35,9 @@ Ví dụ yêu cầu vẽ hình lập phương và hình chóp cần ["cube","pyr
 Thiết lập hình chóp rồi hạ hình chiếu lên đáy cần ["pyramid","projection"].
 Yêu cầu chỉ giải toán vẫn chọn skill theo dạng tính. Ví dụ giải hệ tuyến tính
 chọn ["equations"], tìm miền xác định của phân thức chọn ["inequalities"].
+Tìm cực trị bằng tính toán chọn ["calculus"]. Vẽ đồ thị và đánh dấu cực đại,
+cực tiểu chọn ["graphs"]. Khảo sát đầy đủ hoặc vừa vẽ vừa giải thích cách
+xác định cực trị chọn ["calculus","graphs"].
 Hỏi định nghĩa hoặc trò chuyện có thể trả {"skills":[]}.
 Bạn chỉ chọn module, chưa lập kế hoạch hay sinh tọa độ.
 """ + json.dumps(SKILL_CATALOG, ensure_ascii=False)
@@ -51,10 +54,25 @@ và dữ liệu hội thoại, rồi chỉ trả một JSON theo mẫu sau:
   ambiguous. visual_dimension là "2d", "3d" hoặc null. Dùng 3D khi đề có Oxyz
   hoặc đối tượng không gian. Danh sách tasks có ít nhất một phần tử, mã task duy
   nhất, depends_on chỉ gồm mã task có thật, không tự trỏ hay tạo vòng.
+- Dùng domain chuẩn trong tasks và domains: geometry, algebra, calculus,
+  probability, statistics, linear_algebra, discrete_math hoặc numerical_math.
+  Với answer hoặc clarify không thuộc môn cụ thể có thể dùng other. Các ID
+  như plane_geometry, spatial_geometry và construction là tên skill. Khi
+  lập task hình học từ các skill này, dùng domain="geometry".
 - Dùng answer với input.question khi cần giải hoặc giải thích. Yêu cầu vừa vẽ
   vừa giải cần cả hai loại task, task vẽ không phụ thuộc answer. Cờ
   needs_symbolic_compute phải là boolean, true khi lời giải cần tính toán hoặc
   xác minh kết quả cụ thể, false cho lý thuyết, khái niệm và yêu cầu chỉ vẽ.
+- Trong từng task answer, giữ đúng yêu cầu "nêu", "giải thích", "kiểm tra trên hình"
+  hoặc "chứng minh" trong input.question. Viết mục tiêu chứng minh ở goals,
+  không đưa kết luận cần chứng minh vào givens. Tọa độ chọn để vẽ và quan hệ
+  dùng để dựng hình chỉ là dữ liệu minh họa. Không biến một yêu cầu nêu quan hệ
+  thành bài chứng minh, và không thay chứng minh bằng một phép thử trên canvas.
+- Với hàm số, dùng draw_function trên canvas 2D khi đề yêu cầu vẽ, minh họa,
+  đọc kết quả từ đồ thị hoặc khảo sát đầy đủ có đồ thị. Chỉ lập answer nếu đề
+  chỉ yêu cầu tính đạo hàm, tìm cực trị bằng tính toán, viết phương trình tiếp
+  tuyến hay lập bảng biến thiên. Khi vẽ để thể hiện cực đại/cực tiểu, dùng
+  input.show_extrema=true trên task draw_function.
 - Khi dùng skill tính toán và cần tính, mỗi task answer phải có input.math_context,
   gồm bốn danh sách chuỗi: givens (dữ kiện gốc, phương trình, hệ số hoặc dãy số),
   variables (tên biến/ẩn và ý nghĩa), conditions (miền, tham số, đơn vị, làm tròn),
@@ -79,9 +97,19 @@ và dữ liệu hội thoại, rồi chỉ trả một JSON theo mẫu sau:
   {"kind":"length","points":["A","B"],"text":"9 cm"} hoặc
   {"kind":"angle","points":["A","B","C"],"text":"60°"}. Giữ tên điểm, đơn vị và dấu.
 - draw_point dùng name và coordinates, hoặc tham chiếu tên điểm đã có hay
-  được dựng. draw_line dùng points gồm hai tên với extent="segment" hoặc
-  "infinite". Dùng draw_angle với ba tên điểm, đỉnh góc ở giữa và right_angle
-  nếu đề cho góc vuông. draw_equal_segments dùng segments gồm các cặp tên.
+  được dựng. Với draw_line, dùng extent="segment" cho đoạn nối hai đầu mút,
+  như bán kính OA. Dùng extent="infinite" cho đường thẳng kéo dài hai phía,
+  như đường thẳng AB, đường d hoặc tiếp tuyến. Nếu chỉ có tên đường d thì giữ
+  tên trong input.name và dùng dữ kiện xác định hướng. Trong 2D, một đường
+  qua A vuông góc OA dùng {"name":"d","through":"A","perpendicular_to":["O","A"],"extent":"infinite"}.
+  Khi cần minh họa quan hệ vuông góc đã biết tại một đầu mút của đường tham chiếu,
+  đặt thêm mark_right_angle=true trên task dùng through và perpendicular_to.
+  Tên đường như d dùng ở input.name. Trong perpendicular_lines và parallel_lines,
+  line_1 và line_2 là hai cặp tên điểm, không trộn tên đường với tên điểm.
+  Khi dùng through và perpendicular_to, backend tự thêm ràng buộc vuông góc.
+  Hai tên trong input.points phải có tọa độ hoặc phép dựng. Với ba điểm đã dựng,
+  dùng draw_angle, đặt đỉnh ở giữa và dùng right_angle cho góc vuông đã biết.
+  draw_equal_segments dùng segments gồm các cặp tên.
   Vẽ các đối tượng liên quan đến đề, giữ JSON gọn và notes bằng tiếng Việt.
 """
 
@@ -94,7 +122,7 @@ _FALLBACK_PATTERNS = {
     "construction": r"trung\s+điểm|giao\s+điểm|phân\s+giác|tiếp\s+điểm|song\s+song|vuông\s+góc",
     "plane_geometry": r"tam\s+giác|tứ\s+giác|hình\s+vuông|hình\s+chữ\s+nhật|hình\s+thang|hình\s+bình\s+hành|đa\s+giác|đường\s+tròn|elip|hypebol",
     "spatial_geometry": r"oxyz|mặt\s+phẳng|hình\s+hộp|lăng\s+trụ|hình\s+nón|hình\s+trụ|mặt\s+cầu|không\s+gian",
-    "graphs": r"đồ\s+thị|hàm\s+số|tiệm\s+cận|cực\s+trị|parabol",
+    "graphs": r"đồ\s+thị|hàm\s+số|vẽ\s+(?:hàm|tiếp\s+tuyến)|tiệm\s+cận|cực\s+(?:trị|đại|tiểu)|parabol|khảo\s+sát\s+(?:y\s*=|f\s*\()",
     "statistics": r"biểu\s+đồ|tần\s+số|ghép\s+nhóm",
     "canvas": r"canvas|đổi\s+màu|xóa|xoá|đổi\s+nhãn|di\s+chuyển|đối\s+tượng",
     "algebra_expressions": r"rút\s+gọn|khai\s+triển|đa\s+thức|phân\s+số|căn\s+thức|phần\s+trăm|ước\s+chung|bội\s+chung|lũy\s+thừa",
@@ -102,7 +130,10 @@ _FALLBACK_PATTERNS = {
     "inequalities": r"bất\s+phương\s+trình|bất\s+đẳng\s+thức|miền\s+xác\s+định|điều\s+kiện\s+xác\s+định",
     "sequences": r"dãy\s+số|cấp\s+số|số\s+hạng",
     "counting_probability": r"xác\s+suất|hoán\s+vị|chỉnh\s+hợp|tổ\s+hợp|trung\s+vị|trung\s+bình|phương\s+sai|tần\s+số",
-    "calculus": r"đạo\s+hàm|nguyên\s+hàm|tích\s+phân|khảo\s+sát\s+hàm\s+số",
+    "calculus": (
+        r"đạo\s+hàm|nguyên\s+hàm|tích\s+phân|tiếp\s+tuyến|khảo\s+sát\s+(?:hàm|đồ\s+thị|y\s*=|f\s*\()|"
+        r"cực\s+(?:trị|đại|tiểu)|đồng\s+biến|nghịch\s+biến|\b(?:GTLN|GTNN)\b|giá\s+trị\s+(?:lớn\s+nhất|nhỏ\s+nhất)"
+    ),
 }
 
 

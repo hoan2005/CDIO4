@@ -8,6 +8,7 @@ import unicodedata
 from typing import Any, Dict, List, Optional
 
 from math_engine.draw.Common import clean_vertex_names, positive_number
+from task_domains import EXECUTION_DOMAINS, normalize_domain
 
 from .llm_client import LLMClient, LLMClientError
 from .planning_skills import (
@@ -341,8 +342,312 @@ def _validate_solid_vertices(tasks, point_names):
             raise PlanValidationError(f"{task['id']}: {exc}") from exc
 
 
+def _line_aliases(tasks, canvas_objects, available):
+    def labels(value):
+        if not isinstance(value, str) or not value.strip():
+            return ()
+        name = value.strip()
+        short_name = re.fullmatch(r"(?:đường thẳng|tiếp tuyến)\s+([^\s]+)", name, re.IGNORECASE)
+        return (name, short_name[1]) if short_name else (name,)
+
+    def collect(entries):
+        aliases = {}
+        for names, points in entries:
+            if not isinstance(points, (list, tuple)) or len(points) != 2:
+                continue
+            if not all(isinstance(name, str) and name in available for name in points) or points[0] == points[1]:
+                continue
+            pair = tuple(sorted(points))
+            for value in names:
+                for name in labels(value):
+                    aliases.setdefault(name, set()).add(pair)
+        return aliases
+
+    saved = collect(
+        ((object_id, obj.get("id"), obj.get("label")), obj.get("point_names"))
+        for object_id, obj in (canvas_objects or {}).items()
+        if isinstance(obj, dict) and obj.get("kind") == "line"
+    )
+    planned = collect(
+        ((task["id"], task["input"].get("name")), task["input"].get("points"))
+        for task in tasks if task["operation"] == "draw_line"
+    )
+    pending_names = {
+        name for task in tasks if task["operation"] == "draw_line"
+        for value in (task["id"], task["input"].get("name")) for name in labels(value)
+    }
+    return {**{name: value for name, value in saved.items() if name not in pending_names}, **planned}
+
+
+def _resolve_line_points(value, aliases, available):
+    parts = value if isinstance(value, (list, tuple)) else [value]
+    if not all(isinstance(part, str) for part in parts):
+        return value
+    if len(parts) == 2 and all(part in available for part in parts):
+        return value
+    if len(parts) == 1:
+        name = parts[0].strip()
+        matches = aliases.get(name)
+        if matches is not None and len(matches) == 1:
+            return list(next(iter(matches)))
+        if matches is None and len(name) == 2 and all(point in available for point in name):
+            return list(name)
+    if len(parts) == 2:
+        for point, name in (parts, parts[::-1]):
+            matches = aliases.get(name.strip(), set())
+            if len(matches) == 1:
+                pair = next(iter(matches))
+                if point in pair:
+                    return list(pair)
+    return value
+
+
+def _resolve_constraint_lines(constraint, aliases, available):
+    if not isinstance(constraint, dict) or constraint.get("type") not in ("perpendicular_lines", "parallel_lines"):
+        return constraint
+    if "line_1" not in constraint and "line_2" not in constraint:
+        points = constraint.get("points")
+        if isinstance(points, list) and len(points) == 4:
+            first = _resolve_line_points(points[:2], aliases, available)
+            second = _resolve_line_points(points[2:], aliases, available)
+            return {**constraint, "points": [*first, *second]}
+    return {
+        key: _resolve_line_points(value, aliases, available) if key in ("line_1", "line_2") else value
+        for key, value in constraint.items()
+    }
+
+
+def _normalize_line_and_circle_tasks(tasks, point_names, dimension, canvas_objects=None):
+    available = set(point_names or ())
+    circles = {}
+    circle_tasks = {}
+    for task in tasks:
+        data = task["input"]
+        for field in ("coordinates", "constructions"):
+            if isinstance(data.get(field), dict):
+                available.update(name for name in data[field] if isinstance(name, str))
+        if task["operation"] == "draw_circle" and isinstance(data.get("center"), str):
+            name = data["center"]
+            radius = data.get("radius")
+            circle_tasks[task["id"]] = (name, radius)
+            if name not in circles:
+                circles[name] = radius
+            elif circles[name] != radius:
+                circles[name] = None
+
+    aliases = _line_aliases(tasks, canvas_objects, available)
+    for task in tasks:
+        data = task["input"]
+        if isinstance(data.get("constructions"), dict):
+            data = {**data, "constructions": _normalize_circle_constructions(
+                data["constructions"], task["depends_on"], circles, circle_tasks, available,
+            )}
+        constraints = data.get("constraints", [])
+        if isinstance(constraints, list):
+            normalized = []
+            for constraint in constraints:
+                if isinstance(constraint, dict) and constraint.get("type") == "point_on_circle":
+                    center = constraint.get("center", constraint.get("circle"))
+                    radius = constraint.get("radius")
+                    if radius is None and isinstance(center, str):
+                        radius = circles.get(center)
+                    if isinstance(center, str) and radius is not None:
+                        constraint = {**constraint, "type": "circle_radius", "center": center, "radius": radius}
+                        constraint.pop("circle", None)
+                normalized.append(_resolve_constraint_lines(constraint, aliases, available))
+            if "constraints" in data:
+                data = {**data, "constraints": normalized}
+        if task["operation"] == "draw_line":
+            try:
+                if dimension != "3d":
+                    if "perpendicular_to" in data:
+                        data = {**data, "perpendicular_to": _resolve_line_points(data["perpendicular_to"], aliases, available)}
+                    data = _normalize_perpendicular_line(data, available)
+                elif "perpendicular_to" in data or "through" in data:
+                    raise ValueError("Trong 3D cần hai điểm đã dựng, hoặc origin và direction.")
+            except ValueError as exc:
+                raise PlanValidationError(f"{task['id']}: {exc}") from exc
+        task["input"] = data
+
+    # Các đường được dựng theo quan hệ vuông góc chỉ có đủ hai điểm sau bước trên.
+    aliases = _line_aliases(tasks, canvas_objects, available)
+    for task in tasks:
+        data = task["input"]
+        constraints = data.get("constraints")
+        if not isinstance(constraints, list):
+            continue
+        resolved = []
+        for constraint in constraints:
+            result = _resolve_constraint_lines(constraint, aliases, available)
+            _validate_constraint_line_names(task["id"], result, available)
+            if result not in resolved:
+                resolved.append(result)
+        task["input"] = {**data, "constraints": resolved}
+
+
+def _validate_constraint_line_names(task_id, constraint, available):
+    if not isinstance(constraint, dict) or constraint.get("type") not in ("perpendicular_lines", "parallel_lines"):
+        return
+    for field in ("line_1", "line_2"):
+        if field not in constraint:
+            continue
+        points = constraint[field]
+        if not isinstance(points, (list, tuple)) or len(points) != 2 or not all(isinstance(name, str) for name in points):
+            raise PlanValidationError(f"{task_id}: {field} phải là hai điểm hoặc tên đường đã dựng có hai điểm xác định.")
+        missing = [name for name in points if name not in available and name.removeprefix("point_") not in available]
+        if missing:
+            raise PlanValidationError(f"{task_id}: {field} chưa xác định được đường qua {', '.join(missing)}. Hãy dùng hai điểm có tọa độ hoặc phép dựng.")
+
+
+def _normalize_circle_constructions(constructions, task_dependencies, circles, circle_tasks, available):
+    normalized = dict(constructions)
+    parent_circles = [circle_tasks[task_id] for task_id in task_dependencies if task_id in circle_tasks]
+    for point, spec in constructions.items():
+        if not isinstance(spec, dict) or spec.get("construct") != "circle_boundary":
+            continue
+        dependencies = spec.get("depends_on", [])
+        params = spec.get("params", {})
+        if not isinstance(dependencies, list) or not isinstance(params, dict):
+            continue
+        center = None
+        radius = None
+        if len(dependencies) == 1 and isinstance(dependencies[0], str):
+            source = dependencies[0]
+            if source in circle_tasks and source not in available:
+                center, radius = circle_tasks[source]
+            else:
+                center = source
+                matching = [value for name, value in parent_circles if name == center]
+                radius = matching[0] if len(matching) == 1 else circles.get(center)
+        elif not dependencies and len(parent_circles) == 1:
+            center, radius = parent_circles[0]
+        if center is not None:
+            params = dict(params)
+            if params.get("radius") is None and radius is not None:
+                params["radius"] = radius
+            normalized[point] = {**spec, "depends_on": [center], "params": params}
+    return normalized
+
+
+def _normalize_perpendicular_line(data, available):
+    constraints = data.get("constraints", [])
+    constructions = data.get("constructions", {})
+    if not isinstance(constraints, list) or not isinstance(constructions, dict):
+        return data
+    if "perpendicular_to" in data or "through" in data:
+        through = data.get("through")
+        base = clean_vertex_names(data.get("perpendicular_to"))
+        if any(field in data for field in ("points", "origin", "direction")):
+            raise ValueError("Dùng through và perpendicular_to riêng cho đường vuông góc.")
+        if data.get("extent", "infinite") != "infinite" or not isinstance(through, str) or len(base) != 2:
+            raise ValueError("Đường vuông góc cần extent='infinite', through và hai điểm perpendicular_to.")
+        if not {through, *base} <= available:
+            raise ValueError("Cần tọa độ hoặc phép dựng cho điểm đi qua và hai điểm của đường tham chiếu.")
+        index = 1
+        while f"_direction_{index}" in available:
+            index += 1
+        endpoint = f"_direction_{index}"
+        data = {key: value for key, value in data.items() if key not in {"through", "perpendicular_to"}}
+        data = {**data, "points": [through, endpoint], "extent": "infinite"}
+        constraints = [*constraints, {"type": "perpendicular_lines", "line_1": base, "line_2": data["points"]}]
+    else:
+        points = data.get("points")
+        if "origin" in data or "direction" in data or not isinstance(points, list) or len(points) != 2:
+            return data
+        if not all(isinstance(name, str) for name in points):
+            return data
+        missing = set(points) - available
+        if missing and data.get("extent", "segment") == "segment":
+            raise ValueError(f"Đoạn thẳng thiếu tọa độ hoặc phép dựng cho {', '.join(sorted(missing))}.")
+        if data.get("extent") != "infinite":
+            return data
+        if len(missing) != 1 or len(set(points)) != 2:
+            return data
+        endpoint, = missing
+        through, = set(points) - missing
+        bases = set()
+        for constraint in constraints:
+            if not isinstance(constraint, dict) or constraint.get("type") != "perpendicular_lines":
+                continue
+            line_1, line_2 = constraint.get("line_1"), constraint.get("line_2")
+            for line, reference in ((line_1, line_2), (line_2, line_1)):
+                name = data.get("name")
+                names_line = name and line in (name, [name], [through, name], [name, through])
+                if (line in (points, points[::-1]) or names_line) and isinstance(reference, list) and len(reference) == 2:
+                    if all(isinstance(name, str) and name in available for name in reference) and reference[0] != reference[1]:
+                        bases.add(tuple(sorted(reference)))
+        if len(bases) != 1:
+            raise ValueError(f"Đường thẳng thiếu tọa độ hoặc phép dựng cho {endpoint}.")
+        base, = bases
+
+    available.add(endpoint)
+    return {
+        **data, "name": data.get("name") or "d", "constraints": constraints,
+        "constructions": {**constructions, endpoint: {
+            "construct": "perpendicular_point", "depends_on": [*base, through], "params": {},
+        }},
+    }
+
+
+def _add_right_angle_markers(tasks):
+    marked_angles = set()
+    for task in tasks:
+        data = task["input"]
+        points = data.get("points")
+        if task["operation"] == "draw_angle" and data.get("right_angle") is True:
+            if isinstance(points, list) and len(points) == 3 and all(isinstance(name, str) for name in points):
+                marked_angles.add((points[1], frozenset((points[0], points[2]))))
+
+    markers = []
+    used_ids = {task["id"] for task in tasks}
+    for task in tasks:
+        data = task["input"]
+        if task["operation"] != "draw_line" or data.get("mark_right_angle") is not True:
+            continue
+        points = data.get("points")
+        if not isinstance(points, list) or len(points) != 2 or not all(isinstance(name, str) for name in points):
+            continue
+        constraints = data.get("constraints", [])
+        if not isinstance(constraints, list):
+            continue
+        for constraint in constraints:
+            if not isinstance(constraint, dict) or constraint.get("type") != "perpendicular_lines":
+                continue
+            first, second = constraint.get("line_1"), constraint.get("line_2")
+            if second in (points, points[::-1]):
+                first, second = second, first
+            if first not in (points, points[::-1]) or not isinstance(second, list) or len(second) != 2:
+                continue
+            if not all(isinstance(name, str) for name in second):
+                continue
+            shared = set(points) & set(second)
+            if len(shared) != 1 or len(set(points) | set(second)) != 3:
+                continue
+            vertex, = shared
+            side, = set(second) - shared
+            endpoint, = set(points) - shared
+            key = (vertex, frozenset((side, endpoint)))
+            if key in marked_angles:
+                continue
+            marked_angles.add(key)
+            marker_id = f"{task['id']}_right_angle"
+            while marker_id in used_ids:
+                marker_id += "_"
+            used_ids.add(marker_id)
+            markers.append({
+                "id": marker_id, "operation": "draw_angle", "domain": task["domain"],
+                "depends_on": [task["id"]],
+                "input": {
+                    "points": [side, vertex, endpoint], "right_angle": True,
+                    "label": f"Góc vuông tại {vertex}", "role": "auxiliary",
+                },
+            })
+    tasks.extend(markers)
+
+
 def validate_plan(plan: Dict[str, Any], *, user_message: str = "",
-                  point_names: set[str] | None = None) -> Dict[str, Any]:
+                  point_names: set[str] | None = None,
+                  canvas_objects: Dict[str, Any] | None = None) -> Dict[str, Any]:
     """
     Validate and normalize the LLM plan before it reaches the execution controller.
     This validates the plan structure, not the mathematical correctness of constraints.
@@ -350,8 +655,8 @@ def validate_plan(plan: Dict[str, Any], *, user_message: str = "",
     if not isinstance(plan, dict):
         raise PlanValidationError("Plan phải là một dictionary/JSON object.")
 
-    problem_type = plan.get("problem_type", "other")
-    if not isinstance(problem_type, str) or problem_type not in ALLOWED_PROBLEM_TYPES:
+    problem_type = normalize_domain(plan.get("problem_type", "other"))
+    if problem_type not in ALLOWED_PROBLEM_TYPES:
         problem_type = "other"
 
     dimension = plan.get("visual_dimension")
@@ -425,9 +730,20 @@ def validate_plan(plan: Dict[str, Any], *, user_message: str = "",
                 if field in {"givens", "goals"} and not values:
                     raise PlanValidationError(f"{task_id}: math_context.{field} cần ít nhất một mục.")
 
+        domain = normalize_domain(task.get("domain", "other"))
+        if operation.startswith("draw_"):
+            if domain == "other":
+                domain = {
+                    "draw_function": "calculus", "draw_area_between": "calculus", "draw_histogram": "statistics",
+                }.get(operation, "geometry")
+            if domain not in EXECUTION_DOMAINS:
+                raise PlanValidationError(f"{task_id}: domain chưa được hỗ trợ: {task.get('domain')!r}.")
+        elif domain not in EXECUTION_DOMAINS:
+            domain = "other"
+
         normalized_tasks.append({
             "id": task_id,
-            "domain": task.get("domain", "other"),
+            "domain": domain,
             "operation": operation,
             "depends_on": depends_on,
             "input": task_input,
@@ -448,15 +764,19 @@ def validate_plan(plan: Dict[str, Any], *, user_message: str = "",
     except CycleError as exc:
         raise PlanValidationError("Các task phụ thuộc theo vòng. Hãy sửa depends_on.") from exc
     _validate_solid_vertices(normalized_tasks, point_names)
+    _normalize_line_and_circle_tasks(normalized_tasks, point_names, dimension, canvas_objects)
+    _add_right_angle_markers(normalized_tasks)
 
     needs_symbolic_compute = plan.get("needs_symbolic_compute", False)
     if not isinstance(needs_symbolic_compute, bool):
         raise PlanValidationError("needs_symbolic_compute phải là true hoặc false.")
 
+    raw_domains = plan.get("domains", [])
+    domains = dict.fromkeys(map(normalize_domain, raw_domains)) if isinstance(raw_domains, list) else {}
     # Keep the normalized schema stable for the downstream controller.
     result = {
         "problem_type": problem_type,
-        "domains": plan.get("domains", []),
+        "domains": [domain for domain in domains if domain in EXECUTION_DOMAINS or domain == "other"],
         "needs_visual": bool(plan.get("needs_visual", False)),
         "visual_dimension": dimension,
         "needs_symbolic_compute": needs_symbolic_compute,
@@ -466,8 +786,6 @@ def validate_plan(plan: Dict[str, Any], *, user_message: str = "",
         "tasks": normalized_tasks,
         "notes": plan.get("notes", []),
     }
-    if not isinstance(result["domains"], list):
-        result["domains"] = []
     if not isinstance(result["notes"], list):
         result["notes"] = []
 
@@ -526,6 +844,7 @@ class Orchestrator:
                 ensure_answer_task(raw_plan, user_message) if isinstance(raw_plan, dict) else raw_plan,
                 user_message=user_message,
                 point_names=state_points,
+                canvas_objects=canvas_objects,
             )
             if CALCULATION_SKILLS.intersection(selected) and normalized["needs_symbolic_compute"]:
                 for task in normalized["tasks"]:

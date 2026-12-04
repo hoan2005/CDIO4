@@ -904,6 +904,16 @@ export default function Canvas2D({
                     onClick={(e) => handleObjectClick(e, item.id)}
                     onTap={(e) => handleObjectClick(e, item.id)}
                   />
+                  {isInfinite && lineObject.label && !lineObject.label.startsWith('Đường thẳng') && (
+                    <Text
+                      x={(2 * renderedLine[0][0] + renderedLine[1][0]) / 3 + 8}
+                      y={(2 * renderedLine[0][1] + renderedLine[1][1]) / 3 - 18}
+                      text={lineObject.label}
+                      fill={currentColor}
+                      fontSize={13}
+                      listening={false}
+                    />
+                  )}
                   {!isInfinite && <>
                     <Circle x={canvasX1} y={canvasY1} radius={5} fill={currentColor} onClick={(e) => handleObjectClick(e, item.id)} onTap={(e) => handleObjectClick(e, item.id)} />
                     <Circle x={canvasX2} y={canvasY2} radius={5} fill={currentColor} onClick={(e) => handleObjectClick(e, item.id)} onTap={(e) => handleObjectClick(e, item.id)} />

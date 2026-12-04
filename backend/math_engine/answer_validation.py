@@ -22,19 +22,39 @@ _BINARY = {
     ast.Add: sp.Add, ast.Sub: lambda a, b: sp.Add(a, sp.Mul(-1, b, evaluate=False), evaluate=False),
     ast.Mult: sp.Mul, ast.Div: lambda a, b: sp.Mul(a, sp.Pow(b, -1, evaluate=False), evaluate=False),
 }
+_MATH_SPAN = re.compile(
+    r"\$\$([^$]+)\$\$|(?<!\$)\$([^$\n]+)\$(?!\$)|\\\[(.*?)\\\]|\\\((.*?)\\\)",
+    re.DOTALL,
+)
+_INTEGER_FRACTION = re.compile(r"\\[dt]?frac\s*\{\s*([+-]?\d+)\s*\}\s*\{\s*([+-]?\d+)\s*\}")
+_INTEGER_BINOMIAL = re.compile(r"\\[dt]?binom\s*\{\s*(\d+)\s*\}\s*\{\s*(\d+)\s*\}")
+_NUMERIC_FRACTION = re.compile(r"[+-]?\d+/[+-]?\d+")
+_FORMULA_CHECKS = frozenset({
+    "identity", "function_value", "derivative", "tangent", "combinatorics",
+    "hypergeometric_probability", "binomial_probability",
+})
+_INTEGER_EXPONENT = re.compile(r"\^\{\s*([+-]?\d+)\s*\}")
+_DERIVATIVE_NOTATION = re.compile(r"[a-z]'{1,2}\([a-z]\)")
+_DERIVATIVE_OPERATOR = re.compile(
+    r"\\[dt]?frac\s*\{d\}\s*\{d[a-z]\}\s*(?:\\left)?\((?:[^\\]|\\(?:cdot|times|left|right)\b)*\)"
+)
 
 
 class CannotVerify(ValueError):
-    """Phép tính nằm ngoài phạm vi mà bộ kiểm định có thể kết luận."""
+    """Dữ liệu hoặc phạm vi của bộ kiểm định chưa đủ để kết luận."""
 
 
 def _expression(value):
     """Chỉ chuyển cú pháp toán được hỗ trợ sang SymPy."""
     if type(value) not in (str, int, float):
-        raise ValueError("Cần một biểu thức dạng chuỗi hoặc số.")
-    source = str(value).strip().replace("^", "**")
-    if len(source) > 220 or not re.fullmatch(r"[0-9A-Za-z .+*/()\-]+", source):
-        raise ValueError("Biểu thức không đúng cú pháp hoặc vượt giới hạn.")
+        raise CannotVerify("Cần một biểu thức dạng chuỗi hoặc số.")
+    source = str(value).strip()
+    if len(source) > 220:
+        raise CannotVerify("Biểu thức vượt giới hạn độ dài.")
+    source = _normalize_power_notation(source).replace("^", "**")
+    source = re.sub(r"(?<=\d)\s*(?=[a-z]\b|\()", "*", source)
+    if not re.fullmatch(r"[0-9A-Za-z .+*/()\-]+", source):
+        raise CannotVerify("Biểu thức không đúng cú pháp hoặc vượt giới hạn.")
     tree = ast.parse(source, mode="eval")
     if sum(1 for _ in ast.walk(tree)) > 65:
         raise CannotVerify("Biểu thức vượt giới hạn độ phức tạp.")
@@ -75,7 +95,7 @@ def _expression(value):
                 if function is sp.sqrt:
                     return sp.Pow(argument, sp.S.Half, evaluate=False)
                 return function(argument, evaluate=False)
-        raise ValueError("Cú pháp toán chưa hợp lệ. Dùng dấu * khi nhân và tên hàm được hỗ trợ.")
+        raise CannotVerify("Cú pháp toán chưa hợp lệ. Dùng dấu * khi nhân và tên hàm được hỗ trợ.")
 
     expr = convert(tree.body)
     # Giới hạn số mũ lồng nhau trước khi SymPy triển khai hoặc đơn giản hóa.
@@ -126,6 +146,8 @@ def _compare(actual, expected, description):
 
 
 def _identity(data):
+    if any(isinstance(data[side], str) and "=" in data[side] for side in ("left", "right")):
+        raise CannotVerify("identity cần hai biểu thức riêng, mỗi biểu thức không chứa dấu =. Dùng tangent để kiểm tra phương trình tiếp tuyến.")
     left, right = _expression(data["left"]), _expression(data["right"])
     if not left.free_symbols and not right.free_symbols:
         return _compare(_evaluate_real(left, {}), _evaluate_real(right, {}), "Hai vế")
@@ -175,7 +197,10 @@ def _derivative(data):
 def _tangent(data):
     var, expr = _function(data)
     at = _real(data["at"])
-    line = _expression(data["line"])
+    line_expression = data["line"]
+    if isinstance(line_expression, str):
+        line_expression = re.sub(r"^\s*y\s*=", "", line_expression, count=1)
+    line = _expression(line_expression)
     try:
         is_line = sp.Poly(line, var, domain=sp.EX).total_degree() <= 1
     except sp.PolynomialError:
@@ -604,39 +629,123 @@ _VALIDATORS = {
 }
 
 
+def _claim_formula(text: str, kind: str) -> str:
+    if kind in _FORMULA_CHECKS:
+        spans = list(_MATH_SPAN.finditer(text))
+        if len(spans) == 1:
+            return spans[0][0]
+    return text
+
+
+def answer_claim_key(text: str, kind: str = "") -> tuple[str, ...]:
+    text = _claim_formula(text, kind)
+    span = _MATH_SPAN.fullmatch(text.strip())
+    if span:
+        text = next(part for part in span.groups() if part is not None).rstrip().removesuffix(".")
+    elif "=" not in text:
+        return (text,)
+    parts = []
+    for part in text.split("="):
+        part = _normalize_power_notation(part.strip())
+        part = re.sub(r"\s*([+\-^])\s*", r"\1", part)
+        fraction = _INTEGER_FRACTION.fullmatch(part)
+        if fraction:
+            part = f"{fraction[1]}/{fraction[2]}"
+        part = re.sub(r"\\(?:cdot|times)(?![A-Za-z])", "·", part)
+        part = _INTEGER_BINOMIAL.sub(r"C(\1,\2)", part)
+        parts.append(re.sub(r"\s*([(),/·])\s*", r"\1", part))
+    return tuple(parts)
+
+
+def _normalize_power_notation(text: str) -> str:
+    text = text.replace("−", "-").replace("′", "'")
+    return _INTEGER_EXPONENT.sub(lambda match: "^" + match[1].removeprefix("+"), text)
+
+
+def claim_matches_answer(claim: str, content: str, kind: str = "") -> bool:
+    if claim in content:
+        return True
+    claim = _claim_formula(claim, kind)
+    if claim in content:
+        return True
+    target = answer_claim_key(claim)
+    if not all(target):
+        return False
+    if len(target) == 1:
+        if not _NUMERIC_FRACTION.fullmatch(target[0]):
+            return False
+        return any(answer_claim_key(span[0])[-1] == target[0] for span in _MATH_SPAN.finditer(content))
+    # So khớp các vế nguyên vẹn để tránh nhầm 3/5 với 3/50 hoặc 3/5 + x.
+    for span in _MATH_SPAN.finditer(content):
+        parts = answer_claim_key(span[0])
+        if (
+            len(target) == 2 and len(parts) == 3
+            and _DERIVATIVE_NOTATION.fullmatch(parts[0])
+            and _DERIVATIVE_OPERATOR.fullmatch(parts[1])
+            and (parts[0], parts[2]) == target
+        ):
+            return True
+        for index in range(len(parts) - len(target) + 1):
+            if parts[index:index + len(target)] == target:
+                return True
+    return False
+
+
 def validate_claims(content, checks):
     """Chỉ kiểm định các mệnh đề được liên kết với một đoạn trong lời giải."""
-    if not isinstance(checks, list) or not 1 <= len(checks) <= MAX_CHECKS:
-        return [{"claim": "", "status": "failed", "reason": f"Cần từ 1 đến {MAX_CHECKS} mục kiểm định."}]
-    reports = []
-    seen = set()
-    for check in checks:
+    if not isinstance(checks, list):
+        return []
+    reports = {}
+    for index, check in enumerate(checks):
         claim, kind, data = ("", "", None)
         if isinstance(check, dict):
             claim, kind, data = check.get("claim"), check.get("type"), check.get("input")
-        if not isinstance(claim, str) or not claim.strip() or len(claim) > 500 or claim not in content:
-            reports.append({"claim": "", "status": "failed", "reason": "Mỗi mục phải trích nguyên văn một nhận định cụ thể từ lời giải."})
+        kind = kind if isinstance(kind, str) and kind.strip() else ""
+        check_type = kind if len(kind) <= 100 else kind[:100] + "…"
+        if not isinstance(claim, str) or not claim.strip():
+            reports[index] = {
+                "claim": "", "type": check_type, "status": "unchecked",
+                "reason": "LLM chưa cung cấp mệnh đề cần kiểm định.",
+            }
             continue
-        if claim in seen:
-            reports.append({"claim": claim, "status": "failed", "reason": "Mục kiểm định bị trùng. Gộp mục trùng và kiểm tra từng nhận định riêng."})
+        if len(claim) > 500 or not claim_matches_answer(claim, content, kind):
+            proposed_claim = claim if len(claim) <= 500 else claim[:500] + "…"
+            reason = (
+                "Mệnh đề LLM gửi vượt giới hạn 500 ký tự."
+                if len(claim) > 500 else "Mệnh đề LLM gửi không khớp với nội dung lời giải."
+            )
+            if kind and kind not in _VALIDATORS:
+                reason += " Backend chưa hỗ trợ loại kiểm định này."
+            reports[index] = {
+                "claim": "", "proposed_claim": proposed_claim, "type": check_type,
+                "status": "unchecked", "reason": reason,
+            }
             continue
-        seen.add(claim)
-        if not isinstance(kind, str) or not kind.strip() or not isinstance(data, dict):
-            status, reason = "failed", "Thiếu loại hoặc dữ liệu kiểm định."
+        if claim not in content:
+            claim = _claim_formula(claim, kind)
+        if index >= MAX_CHECKS:
+            status, reason = "unchecked", f"Vượt giới hạn {MAX_CHECKS} mục kiểm định mỗi lời giải."
+        elif not kind:
+            status, reason = "unchecked", "LLM chưa cung cấp loại kiểm định."
         elif kind not in _VALIDATORS:
-            status, reason = "unchecked", "Backend chưa có bộ kiểm định tương ứng."
+            status, reason = "unchecked", "Backend chưa hỗ trợ loại kiểm định này."
+        elif not isinstance(data, dict):
+            status, reason = "unchecked", "LLM chưa cung cấp dữ liệu đầu vào hợp lệ cho bộ kiểm định này."
         else:
             try:
                 verified, reason = _VALIDATORS[kind](data)
                 status = "verified" if verified else "failed"
-            except CannotVerify as exc:
+            except (CannotVerify, SyntaxError) as exc:
                 status, reason = "unchecked", str(exc)
             except KeyError as exc:
-                status, reason = "failed", f"Thiếu trường kiểm định {exc.args[0]}."
-            except (ValueError, TypeError, SyntaxError, ArithmeticError) as exc:
+                status, reason = "unchecked", f"Thiếu trường kiểm định {exc.args[0]}."
+            except (ValueError, TypeError, ArithmeticError) as exc:
                 status, reason = "failed", str(exc)
-        reports.append({"claim": claim, "status": status, "reason": reason})
-    return reports
+        key = answer_claim_key(claim, kind)
+        previous = reports.get(key)
+        if previous is None or status == "failed" or (status == "verified" and previous["status"] == "unchecked"):
+            reports[key] = {"claim": claim, "type": check_type, "status": status, "reason": reason}
+    return list(reports.values())
 
 
 def answer_validation_report(status, attempts=0, checks=()):

@@ -7,6 +7,7 @@ from math_engine.draw.function_graph import draw_area_between
 from math_engine.draw.Common import merge_measurement_labels
 from geometry_validator.construction_solver import ConstructionSolver
 from geometry_validator.geometry_model import object_points, recompute_dependents
+from task_domains import EXECUTION_DOMAINS, MATH_DOMAINS, normalize_domain
 
 
 def validate_label_anchors(obj):
@@ -125,6 +126,10 @@ class ExecutionController:
                     f"Task id bị trùng: {task_id}"
                 )
 
+            if task["operation"] not in ("update_object", "remove_object"):
+                if normalize_domain(task["domain"]) not in EXECUTION_DOMAINS:
+                    raise ValueError(f"Task {task_id}: domain chưa được hỗ trợ: {task['domain']}.")
+
             if not isinstance(task["input"], dict):
                 raise ValueError(
                     f"Input của {task_id} phải là dictionary."
@@ -202,7 +207,7 @@ class ExecutionController:
 
     def execute_task(self, task: dict, state: dict) -> Any:
         operation = task["operation"]
-        domain = task["domain"]
+        domain = normalize_domain(task["domain"])
         task_input = task["input"]
 
         # UPDATE_OBJECT: cập nhật object hiện có, không gọi handler vẽ mới.
@@ -352,15 +357,7 @@ class ExecutionController:
         # Chọn nhóm hàm theo domain.
         if domain == "geometry":
             handlers = self.drawing_handlers
-        elif domain in {
-            "algebra",
-            "calculus",
-            "probability",
-            "statistics",
-            "linear_algebra",
-            "discrete_math",
-            "numerical_math",
-        }:
+        elif domain in MATH_DOMAINS:
             handlers = self.math_handlers
         else:
             raise ValueError(

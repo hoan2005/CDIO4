@@ -35,6 +35,8 @@ Các phép dựng hiện hỗ trợ:
 - perpendicular_point: điểm trên đường qua P vuông góc AB; trong 3D cần thêm
   điểm tham chiếu R để xác định mặt phẳng chứa đường vuông góc.
 - angle_bisector: điểm trên phân giác góc ABC; depends_on = ["A", "B", "C"].
+- circle_boundary: điểm trên đường tròn 2D; depends_on = ["O"],
+  params.radius là bán kính, params.angle_degrees mặc định là 0.
 - tangent_point: tiếp điểm từ điểm ngoài D đến đường tròn tâm O; trong 3D
   cần params.plane_normal để xác định mặt phẳng đường tròn.
 
@@ -47,7 +49,7 @@ Lưu ý:
 
 from __future__ import annotations
 
-from math import sqrt, isfinite
+from math import cos, isfinite, radians, sin, sqrt
 from typing import Any, Callable, Dict, List, Mapping, Sequence, Tuple
 
 
@@ -78,6 +80,7 @@ class ConstructionSolver:
             "parallel_point": self._parallel_point,
             "perpendicular_point": self._perpendicular_point,
             "angle_bisector": self._angle_bisector,
+            "circle_boundary": self._circle_boundary,
             "tangent_point": self._tangent_point,
         }
 
@@ -705,6 +708,24 @@ class ConstructionSolver:
             f"line_intersection không hỗ trợ hình học {dimension}D."
         )
 
+
+    def _circle_boundary(self, points: List[Point], params: Dict[str, Any]) -> Point:
+        if len(points) != 1 or len(points[0]) != 2:
+            raise ConstructionError("circle_boundary cần một điểm tâm O trong mặt phẳng.")
+        if params.get("radius") is None:
+            raise ConstructionError("circle_boundary cần params.radius.")
+        try:
+            radius = self._positive_length({"length": params["radius"]})
+        except (ConstructionError, OverflowError) as exc:
+            raise ConstructionError("params.radius phải là số hữu hạn lớn hơn 0.") from exc
+        angle = params.get("angle_degrees", 0)
+        if isinstance(angle, bool) or not isinstance(angle, (int, float)):
+            raise ConstructionError("params.angle_degrees phải là số hữu hạn.")
+        if isinstance(angle, float) and not isfinite(angle):
+            raise ConstructionError("params.angle_degrees phải là số hữu hạn.")
+        theta = radians(angle % 360)
+        x, y = points[0]
+        return (x + radius * cos(theta), y + radius * sin(theta))
 
     def _tangent_point(self, points: List[Point], params: Dict[str, Any]) -> Point:
         if len(points) != 2:

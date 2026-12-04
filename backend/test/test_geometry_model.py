@@ -23,6 +23,14 @@ class ConstructionSolverTests(unittest.TestCase):
         self.assertTrue(result["success"], result)
         return result["computed_points"]["X"]
 
+    def test_circle_boundary_defaults_to_a_point_to_the_right_of_the_center(self):
+        self.assertEqual(
+            self.construct({"O": [1, 2]}, {
+                "construct": "circle_boundary", "depends_on": ["O"], "params": {"radius": 3},
+            }),
+            [4.0, 2.0],
+        )
+
     def test_midpoint_and_perpendicular_foot_work_in_2d_and_3d(self):
         self.assertEqual(
             self.construct(

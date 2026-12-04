@@ -6,7 +6,10 @@
 - Thứ tự điểm nguồn theo phép dựng: midpoint [A,B], line_intersection
   [A,B,C,D], parallel_point [A,B,P], perpendicular_point [A,B,P] trong 2D
   hoặc [A,B,P,R] trong 3D, angle_bisector [A,B,C] với đỉnh B và
-  tangent_point [O,D] (3D cần params.plane_normal).
+  tangent_point [O,D] (3D cần params.plane_normal). Dùng `circle_boundary`
+  với `depends_on:["O"]`, `params:{"radius":3,"angle_degrees":0}` để đặt
+  một điểm trên đường tròn 2D. `angle_degrees` là góc đo từ chiều dương Ox
+  và có thể bỏ qua nếu đề cho phép tự chọn vị trí.
 - Chỉ dựng giao điểm khi các đường cắt nhau. Trong 3D cần phân biệt đường
   song song, trùng hoặc chéo nhau. Tách task điểm phụ thuộc nếu cần và cho
   task dùng điểm phụ thuộc vào task dựng. Để backend tính điểm dẫn xuất.

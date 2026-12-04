@@ -485,8 +485,8 @@ def check_circle_radius(c: dict, xyz: dict[str, Vector], tol: float) -> dict:
       {"type": "circle_radius", "center": "O", "radius": 3}
       {"type": "circle_radius", "center": "O", "point": "A", "radius": 3}
 
-    Nếu có point trên đường tròn và center, kiểm tra khoảng cách center-point
-    có bằng radius hay không. Nếu chỉ có radius, kiểm tra radius hợp lệ.
+    Nếu có point trên đường tròn, cần center để kiểm tra khoảng cách đến tâm.
+    Nếu không khai báo point, kiểm tra radius hợp lệ và tọa độ tâm nếu có.
     """
     try:
         raw_radius = c.get("radius", c.get("r"))
@@ -524,14 +524,14 @@ def check_circle_radius(c: dict, xyz: dict[str, Vector], tol: float) -> dict:
         if not isfinite(radius) or radius <= 0:
             return _result("failed", c, "Bán kính phải là số hữu hạn lớn hơn 0.")
 
-        # Tâm và điểm trên đường tròn là tùy chọn khi radius đã được cung cấp.
-        if center is None and point is None:
+        # Một đường tròn được xác định bằng tâm và bán kính, chưa cần điểm trên đường tròn.
+        if point_name is None:
             return _result("verified", c, "Bán kính là số hữu hạn lớn hơn 0.", radius=radius)
 
         if center is None or point is None:
             return _result(
                 "uncertain", c,
-                "Có khai báo điểm/tâm nhưng thiếu thành phần còn lại để đối chiếu bán kính.",
+                "Cần tâm và điểm hợp lệ để đối chiếu khoảng cách với bán kính.",
                 radius=radius
             )
 

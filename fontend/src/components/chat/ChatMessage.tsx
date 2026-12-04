@@ -6,110 +6,7 @@ import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 import AttachmentPreview from './AttachmentPreview'
 
-// Gỡ backtick vô tình bọc quanh công thức LaTeX, ví dụ: `$x^2$` -> $x^2$
-// Nếu không xử lý bước này, ReactMarkdown sẽ nhận diện backtick trước và
-// render thành <code>, khiến rehype-katex không bao giờ thấy được công thức
-// để chuyển thành ký hiệu toán học (hiện ra nguyên văn mã LaTeX trong ô xám).
-function stripBackticksAroundMath(content: string): string {
-  let result = content
-
-  // `$$...$$` -> $$...$$  (khối công thức bị bọc trong 1 backtick)
-  result = result.replace(/`(\$\$[\s\S]+?\$\$)`/g, '$1')
-
-  // `$...$` -> $...$  (công thức inline bị bọc trong 1 backtick)
-  result = result.replace(/`(\$[^`$\n]+?\$)`/g, '$1')
-
-  // `\[...\]` -> \[...\]  và  `\(...\)` -> \(...\)
-  result = result.replace(/`(\\\[[\s\S]+?\\\])`/g, '$1')
-  result = result.replace(/`(\\\([\s\S]+?\\\))`/g, '$1')
-
-  // ```$$...$$``` -> $$...$$  (lỡ bọc trong code block 3 dấu backtick)
-  result = result.replace(/```\s*(\$\$[\s\S]+?\$\$)\s*```/g, '$1')
-
-  return result
-}
-
-function normalizeMathDelimiters(content: string): string {
-  return content.split(/(```[\s\S]*?```|``[^`\n]*``|`[^`\n]*`)/g)
-    .map((part, index) => index % 2 === 1 ? part : part
-      .replace(/\\\[([\s\S]+?)\\\]/g, (_match, body: string) => `\n\n$$\n${body.trim()}\n$$\n\n`)
-      .replace(/\\\(([^\n]+?)\\\)/g, (_match, body: string) => `$${body.trim()}$`))
-    .join('')
-}
-
-function repairUnwrappedAlignedMath(content: string): string {
-  return content.replace(
-    /(?:\\begin\{aligned\}\s*)?[A-Za-z][A-Za-z0-9_{}^]*\s*&=[\s\S]*?\\end\{aligned\}(?:\s*\$\$)?/g,
-    (math, offset: number) => {
-      const before = content.slice(0, offset)
-      const displayMathDelimiters = before.match(/\$\$/g)?.length ?? 0
-      const isInsideBracketMath =
-        before.lastIndexOf('\\[') > before.lastIndexOf('\\]') ||
-        before.lastIndexOf('\\(') > before.lastIndexOf('\\)')
-      const codeFenceDelimiters = before.match(/```/g)?.length ?? 0
-
-      if (
-        displayMathDelimiters % 2 === 1 ||
-        isInsideBracketMath ||
-        codeFenceDelimiters % 2 === 1
-      ) {
-        return math
-      }
-
-      const body = math.replace(/\s*\$\$$/, '')
-      const alignedMath = body.startsWith('\\begin{aligned}')
-        ? body
-        : `\\begin{aligned}\n${body}\n`
-
-      return `$$\n${alignedMath}\n$$`
-    },
-  )
-}
-
-// Chuẩn hóa các chuỗi biến đổi toán học để mỗi bước nằm trên một hàng.
-// Ví dụ:
-// 2x = 8 ⇔ x = 4
-// sẽ được hiển thị thành:
-// 2x = 8
-// ⇔ x = 4
-function formatMathSteps(content: string): string {
-  let result = content
-
-  // Xử lý các khối LaTeX đã được đặt trong $...$, $$...$$, \(...\), \[...\].
-  // Nếu bên trong có ⇔ thì tách thành nhiều khối công thức riêng.
-  const mathPatterns = [
-    /\$\$([\s\S]*?)\$\$/g,
-    /\\\[([\s\S]*?)\\\]/g,
-    /\\\(([\s\S]*?)\\\)/g,
-    /(?<!\$)\$([^$\n]+?)\$(?!\$)/g,
-  ]
-
-  for (const pattern of mathPatterns) {
-    result = result.replace(pattern, (fullMatch, body: string) => {
-      if (!body.includes('⇔')) {
-        return fullMatch
-      }
-
-      const steps = body
-        .split(/\s*⇔\s*/)
-        .map((step) => step.trim())
-        .filter(Boolean)
-
-      return steps
-        .map((step, index) => {
-          const prefix = index === 0 ? '' : '\\Leftrightarrow\\quad '
-          return `$$${prefix}${step}$$`
-        })
-        .join('\n\n')
-    })
-  }
-
-  // Trường hợp LLM trả về phương trình không có dấu LaTeX nhưng có ⇔.
-  // Ví dụ: 2x = 8 ⇔ x = 4
-  result = result.replace(/\s*⇔\s*/g, '\n\n⇔ ')
-
-  return result
-}
+import { formatChatMathMarkdown } from '@/utils/chatMathMarkdown'
 
 const modelStageLabels = {
   image: 'Đọc ảnh',
@@ -175,6 +72,7 @@ export default function ChatMessage({
           // Cho AI rộng hơn để các bước toán dễ đọc.
           // Tin nhắn của người dùng vẫn giữ kích thước gọn hơn.
           maxWidth: isUser ? '78%' : '94%',
+          minWidth: 0,
         }}
       >
         {/* Tên người gửi */}
@@ -243,11 +141,7 @@ export default function ChatMessage({
                 remarkPlugins={[remarkMath, remarkGfm]}
                 rehypePlugins={[rehypeKatex]}
               >
-                {formatMathSteps(
-                  repairUnwrappedAlignedMath(
-                    normalizeMathDelimiters(stripBackticksAroundMath(message.content)),
-                  ),
-                )}
+                {formatChatMathMarkdown(message.content, !isUser)}
               </ReactMarkdown>
               {message.answer_validation && (
                 <ValidationSummary report={message.answer_validation} />
@@ -475,6 +369,10 @@ export default function ChatMessage({
             text-align: left;
           }
 
+          .chat-markdown .katex-mathml {
+            user-select: none;
+          }
+
           .chat-markdown .katex {
             font-size: 1.05em;
             white-space: nowrap;
@@ -502,6 +400,8 @@ function ValidationSummary({ report }: { report: AnswerValidation }) {
     summary = `Backend kiểm định đạt ${report.passed}/${report.total} mục (${percent})`
   } else if (report.status === 'not_required') {
     summary = 'Câu trả lời này không cần kiểm định tính toán'
+  } else if (report.status === 'partial' && report.total === 0) {
+    summary = 'Backend kiểm định đạt 0/0 mục. Lời giải chưa được kiểm định vì thiếu danh sách các mục cần kiểm định.'
   }
 
   return (
@@ -509,16 +409,23 @@ function ValidationSummary({ report }: { report: AnswerValidation }) {
       <p><strong>{summary}</strong></p>
       {unchecked.length > 0 && (
         <>
-          <p>Các ý sau chưa được kiểm định. Bạn có thể dùng công cụ khác để kiểm tra.</p>
+          <p>Các mục sau chưa được backend kiểm định.</p>
           <ul>
-            {unchecked.map(({ claim, reason }) => (
-              <li key={claim}>
-                <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
-                  {normalizeMathDelimiters(stripBackticksAroundMath(claim))}
-                </ReactMarkdown>
-                <span>{reason}</span>
-              </li>
-            ))}
+            {unchecked.map(({ claim, type, proposed_claim, reason }, index) => {
+              const statement = claim || proposed_claim
+              return (
+                <li key={index}>
+                  {type && <p>Loại kiểm định <code>{type}</code></p>}
+                  {proposed_claim && <p>Mệnh đề LLM đề xuất</p>}
+                  {statement && (
+                    <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                      {formatChatMathMarkdown(statement)}
+                    </ReactMarkdown>
+                  )}
+                  <p>{reason}</p>
+                </li>
+              )
+            })}
           </ul>
         </>
       )}

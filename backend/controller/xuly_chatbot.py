@@ -31,7 +31,9 @@ from orchestrator.llm_client import (
 )
 from orchestrator.orchestrator import PlanValidationError, create_plan
 from state.state_manager import StateManager
-from math_engine.answer_validation import MAX_CHECKS, answer_validation_report, validate_claims
+from math_engine.answer_validation import (
+    answer_claim_key, answer_validation_report, claim_matches_answer, validate_claims,
+)
 
 from .execution_controller import ExecutionController
 
@@ -1327,29 +1329,41 @@ def _generate_final_answer(prompt: str, needs_symbolic_compute: bool, *,
 
         content = result.get("content")
         requested_checks = result.get("checks")
+        log_prefix = f"[Kiểm định lời giải | {stage} | Lần {attempt}/{MAX_ANSWER_ATTEMPTS}]"
+        print(
+            f"{log_prefix} Các mục LLM đề xuất\n{json.dumps(requested_checks, ensure_ascii=False, indent=2)}",
+            flush=True,
+        )
         checks = []
         if not isinstance(content, str) or not _strip_answer_fence(content):
             feedback = [{"reason": "Cần lời giải Markdown đầy đủ trong trường content."}]
             continue
-        if not isinstance(requested_checks, list) or not 1 <= len(requested_checks) <= MAX_CHECKS:
-            feedback = [{"reason": f"Cần từ 1 đến {MAX_CHECKS} mục kiểm định trong checks."}]
-            continue
-
         content = _strip_answer_fence(content)
         checks = validate_claims(content, requested_checks)
-        checked_claims = {check["claim"]: index for index, check in enumerate(checks) if check["claim"]}
-        for claim, rejected in rejected_claims.items():
-            if claim not in content:
+        checked_claims = {
+            answer_claim_key(check["claim"], check["type"]): index
+            for index, check in enumerate(checks) if check["claim"]
+        }
+        for key, rejected in rejected_claims.items():
+            if not claim_matches_answer(rejected["claim"], content, rejected["type"]):
                 continue
-            index = checked_claims.get(claim)
+            index = checked_claims.get(key)
             if index is None:
                 checks.append(rejected)
             elif checks[index]["status"] == "unchecked":
                 checks[index] = rejected
+        print(
+            f"{log_prefix} Kết quả backend\n{json.dumps(checks, ensure_ascii=False, indent=2)}",
+            flush=True,
+        )
         feedback = [check for check in checks if check["status"] == "failed"]
-        rejected_claims.update((check["claim"], check) for check in feedback if check["claim"])
+        rejected_claims.update(
+            (answer_claim_key(check["claim"], check["type"]), check)
+            for check in feedback if check["claim"]
+        )
         if not feedback:
-            validation_status = "partial" if any(check["status"] == "unchecked" for check in checks) else "verified"
+            all_verified = bool(checks) and all(check["status"] == "verified" for check in checks)
+            validation_status = "verified" if all_verified else "partial"
             return content, answer_validation_report(validation_status, attempt, checks)
 
     report = answer_validation_report("failed", attempt, checks)
@@ -1439,7 +1453,7 @@ def _explain_after_drawing(
                 if isinstance(obj, dict):
                     fields = ("id", "kind", "label", "dimension", "expression", "other_expression",
                               "x_range", "markers", "guides", "coefficients", "center", "radius", "height",
-                              "y_label", "bars")
+                              "y_label", "bars", "right_angle", "angle_degrees")
                     objects.append({key: obj[key] for key in fields if key in obj})
 
     prompt = build_final_answer_user_prompt(

@@ -316,7 +316,13 @@ export interface AnswerValidation {
   passed: number
   total: number
   ratio: number | null
-  checks: { claim: string; status: 'verified' | 'unchecked' | 'failed'; reason: string }[]
+  checks: {
+    claim: string
+    type?: string
+    proposed_claim?: string
+    status: 'verified' | 'unchecked' | 'failed'
+    reason: string
+  }[]
 }
 
 export interface Message {

@@ -34,6 +34,21 @@ class MathValidatorTests(unittest.TestCase):
                 check = claim("Tiếp tuyến ngang", "tangent", expression=expression, at=at, line="1")
                 self.assertEqual(validate_claims(check["claim"], [check])[0]["status"], "failed")
 
+    def test_cubic_derivative_and_tangent_accept_display_notation(self):
+        expression = "x^{3}−3x+2"
+        content = r"$f'(x)=\frac{d}{dx}(x^{3}-3x+2)=3x^2-3$. Vậy $y = 9x - 14$."
+        checks = [
+            claim("f'(x)=3x^{2}-3", "derivative", expression=expression, expected="3x^{2}−3"),
+            claim("y=9x−14", "tangent", expression=expression, at="2", line="y = 9x−14"),
+        ]
+        self.assertEqual([report["status"] for report in validate_claims(content, checks)], ["verified", "verified"])
+
+        wrong = content.replace("9x - 14", "9x - 13")
+        checks[1] = claim("y=9x−13", "tangent", expression=expression, at="2", line="y = 9x−13")
+        report = validate_claims(wrong, checks)[1]
+        self.assertEqual(report["status"], "failed")
+        self.assertIn("Tung độ điểm tiếp xúc", report["reason"])
+
     def test_supported_checks_and_geometry_coordinates(self):
         checks = [
             claim("Khai triển", "identity", left="(x+1)^2", right="x^2+2*x+1"),
@@ -52,12 +67,62 @@ class MathValidatorTests(unittest.TestCase):
         self.assertEqual(reports[3]["status"], "failed")
         self.assertEqual(reports[-1]["status"], "unchecked")
 
-    def test_rejects_invalid_expression_and_claim_not_in_answer(self):
+    def test_unchecked_reports_identify_the_requested_check_and_reason(self):
         reports = validate_claims("Lời giải", [
             claim("Lời giải", "identity", left="x.real", right="x"),
-            claim("Mệnh đề khác", "unsupported"),
+            claim("C(5,2)=10", "combinatorics", n=5, k=2, operation="combination", expected=10),
         ])
-        self.assertEqual([item["status"] for item in reports], ["failed", "failed"])
+        invalid, unmatched = reports
+        self.assertEqual(invalid["type"], "identity")
+        self.assertEqual(invalid["status"], "unchecked")
+        self.assertEqual(unmatched["status"], "unchecked")
+        self.assertEqual(unmatched["type"], "combinatorics")
+        self.assertEqual(unmatched["proposed_claim"], "C(5,2)=10")
+        self.assertIn("không khớp", unmatched["reason"])
+        self.assertNotIn("chưa hỗ trợ", unmatched["reason"])
+
+        unsupported, = validate_claims("Lời giải", [claim("Lời giải", "unsupported")])
+        self.assertEqual(unsupported["status"], "unchecked")
+        self.assertEqual(unsupported["type"], "unsupported")
+        self.assertIn("chưa hỗ trợ", unsupported["reason"])
+
+    def test_probability_checks_match_equivalent_latex_in_answer(self):
+        content = (
+            r"Chọn bi đỏ $\binom{3}{1} = 3$ và bi xanh $\binom{2}{1}=2$. "
+            r"Tổng số cách là \(\binom{5}{2}=10\). "
+            r"Vậy $$P(A)=\dfrac{6}{10}=\frac{3}{5}.$$"
+        )
+        checks = [
+            claim("C(3,1)=3", "combinatorics", n=3, k=1, operation="combination", expected="3"),
+            claim("C(2,1)=2", "combinatorics", n=2, k=1, operation="combination", expected="2"),
+            claim("C(5,2)=10", "combinatorics", n=5, k=2, operation="combination", expected="10"),
+            claim("6/10 = 3/5", "identity", left="6/10", right="3/5"),
+        ]
+        self.assertEqual([item["status"] for item in validate_claims(content, checks)], ["verified"] * 4)
+        wrong = content.replace(r"\frac{3}{5}", r"\frac{3}{50}")
+        self.assertEqual(validate_claims(wrong, checks)[-1]["status"], "unchecked")
+
+    def test_probability_checks_link_the_formula_when_the_prose_differs(self):
+        content = (
+            r"Tổng số cách chọn 2 bi từ 5 bi: $\binom{5}{2}=10$. "
+            r"Chọn mỗi màu một viên: $\binom{3}{1}\cdot\binom{2}{1} = 6$. "
+            r"Vậy $$P=\dfrac{6}{10}=\dfrac{3}{5}.$$"
+        )
+        checks = [
+            claim(r"Tổng số cách chọn 2 viên từ 5 viên là $\binom{5}{2} = 10$.",
+                  "combinatorics", n=5, k=2, operation="combination", expected=10),
+            claim(r"Số cách chọn đúng 1 viên đỏ và 1 viên xanh là $\binom{3}{1} \times \binom{2}{1}=6$.",
+                  "identity", left="3*2", right="6"),
+            claim(r"Xác suất là $\frac{6}{10} = \frac{3}{5}$.", "identity", left="6/10", right="3/5"),
+            claim(r"Xác suất lấy đúng 1 viên đỏ là $3/5$.", "hypergeometric_probability",
+                  total=5, marked=3, draws=2, hits=1, expected="3/5"),
+        ]
+        reports = validate_claims(content, checks)
+        self.assertEqual([item["status"] for item in reports], ["verified"] * 4)
+        self.assertEqual(reports[-1]["claim"], "$3/5$")
+
+        wrong = content.replace(r"\dfrac{3}{5}", r"\dfrac{3}{50}")
+        self.assertEqual(validate_claims(wrong, checks)[-1]["status"], "unchecked")
 
 
 class AnswerFlowTests(unittest.TestCase):
@@ -67,6 +132,30 @@ class AnswerFlowTests(unittest.TestCase):
 
     def ask(self, question):
         return gui_chatbot(ChatRequest(message=question, conversation_id=self.conversation_id))
+
+    def test_probability_calculation_retries_when_answer_is_wrong(self):
+        def draft(value):
+            numerator, denominator = value.split("/")
+            return {
+                "content": rf"Xác suất là $P(A)=\dfrac{{{numerator}}}{{{denominator}}}$.",
+                "checks": [claim(f"P(A)={value}", "hypergeometric_probability",
+                                 total=5, marked=3, draws=2, hits=1, expected=value)],
+            }
+
+        question = "Hộp có 3 bi đỏ và 2 bi xanh. Rút cùng lúc 2 bi. Tính xác suất rút đúng 1 bi đỏ."
+        correct = draft("3/5")
+        plan = {"needs_symbolic_compute": True, "tasks": [{"operation": "answer"}]}
+        with (
+            patch.object(xuly_chatbot, "create_plan", return_value=plan),
+            patch.object(xuly_chatbot.llm_client, "generate_json", side_effect=[draft("12/25"), correct]) as call,
+            patch("builtins.print"),
+        ):
+            body = self.ask(question)
+        self.assertTrue(body["success"])
+        self.assertEqual(body["message"]["content"], correct["content"])
+        report = body["message"]["answer_validation"]
+        self.assertEqual((report["attempts"], report["passed"], report["total"]), (2, 1, 1))
+        self.assertIn("Xác suất rút không hoàn lại tính được 3/5", call.call_args.args[1])
 
     def test_selected_algebra_skill_requires_context_and_passes_it_to_answer(self):
         llm = LLMClient(api_key="test-gemini")
@@ -166,6 +255,35 @@ class AnswerFlowTests(unittest.TestCase):
         self.assertEqual(content, draft["content"])
         self.assertEqual(report["status"], "partial")
         self.assertEqual((report["passed"], report["total"], report["ratio"]), (1, 2, 0.5))
+        self.assertEqual(report["checks"][1]["claim"], extra)
+
+    def test_answer_appears_without_a_check_list(self):
+        draft = {"content": "Lời giải có kết quả $x=2$."}
+        plan = {"needs_symbolic_compute": True, "tasks": [{"operation": "answer"}]}
+        with (
+            patch.object(xuly_chatbot, "create_plan", return_value=plan),
+            patch.object(xuly_chatbot.llm_client, "generate_json", return_value=draft) as call,
+            patch("builtins.print"),
+        ):
+            body = self.ask("Giải phương trình x+1=3.")
+        call.assert_called_once()
+        self.assertTrue(body["success"])
+        self.assertEqual(body["message"]["content"], draft["content"])
+        report = body["message"]["answer_validation"]
+        self.assertEqual(report["status"], "partial")
+        self.assertEqual((report["passed"], report["total"], report["ratio"]), (0, 0, None))
+
+    def test_incomplete_check_is_reported_without_hiding_the_answer(self):
+        draft = tangent("4*x-4")
+        extra = "Đạo hàm là $2x$."
+        draft["content"] += "\n\n" + extra
+        draft["checks"].append(claim(extra, "derivative", expression="x^2"))
+        with patch.object(xuly_chatbot.llm_client, "generate_json", return_value=draft) as call:
+            content, report = xuly_chatbot._generate_final_answer("Đề toán", True)
+        call.assert_called_once()
+        self.assertEqual(content, draft["content"])
+        self.assertEqual((report["passed"], report["total"], report["ratio"]), (1, 2, 0.5))
+        self.assertEqual(report["checks"][1]["status"], "unchecked")
         self.assertEqual(report["checks"][1]["claim"], extra)
 
     def test_theory_does_not_request_checks(self):

@@ -9,6 +9,38 @@ import json
 from typing import Any, Dict, List, Optional
 
 
+_REASONING_SCOPE = r"""
+Đọc yêu cầu gốc của học sinh trước khi chọn cách trình bày. Khi một bài có
+nhiều yêu cầu, xử lý mỗi yêu cầu theo đúng vai trò của nó:
+- Nêu tính chất hoặc quan hệ: phát biểu tính chất áp dụng và kết luận cho
+  các đối tượng trong đề. Trả lời ngắn, không biến yêu cầu này thành chứng minh.
+- Giải thích tính chất: phát biểu, diễn giải điều kiện và ý nghĩa, có thể dùng
+  hình hoặc ví dụ để minh họa khi cần.
+- Kiểm tra trên hình: dùng số đo, tọa độ hoặc vectơ của cấu hình cụ thể. Nói rõ
+  kết quả kiểm tra áp dụng cho hình đang xét.
+- Chứng minh: tách giả thiết với kết luận, dùng định nghĩa và các kết quả độc
+  lập đã biết. Không dùng chính mệnh đề cần chứng minh, cách phát biểu tương
+  đương của nó hoặc quan hệ được dùng để dựng hình làm tiền đề. Nếu chọn tọa độ,
+  giải thích vì sao cách chọn vẫn tổng quát và dùng tham số nếu cần. Một phép
+  tính đúng với tọa độ do hệ thống chọn chỉ là kiểm tra ví dụ, không chứng minh
+  được mệnh đề tổng quát. Ký hiệu trên hình cũng chỉ minh họa quan hệ.
+Trong lời giải, chỉ gọi tên các điểm có trong đề, có nhãn trên hình hoặc do bạn
+định nghĩa rõ khi dựng thêm để lập luận. Bỏ qua tên điểm dùng nội bộ để vẽ hướng đường.
+
+Phân biệt định nghĩa, tính chất và dấu hiệu nhận biết. Ví dụ với đường tròn:
+- Định nghĩa tiếp tuyến là đường thẳng có đúng một điểm chung với đường tròn.
+- Tính chất: tiếp tuyến vuông góc với bán kính đi qua tiếp điểm.
+- Dấu hiệu nhận biết: đường thẳng qua một điểm của đường tròn và vuông góc với
+  bán kính đi qua điểm đó là tiếp tuyến.
+Nếu đề chỉ yêu cầu nêu quan hệ giữa OA và tiếp tuyến d tại A, nêu OA vuông góc
+với d tại A và gọi đúng tên tính chất. Nếu đề yêu cầu chứng minh tính chất này
+từ định nghĩa, gọi H là chân đường vuông góc từ O xuống d. Giả sử H khác A.
+Lấy B đối xứng với A qua H. Khi ấy B thuộc d, B khác A và OB = OA vì O nằm
+trên đường trung trực của AB. Như vậy d có hai điểm chung A, B với đường tròn,
+mâu thuẫn với định nghĩa. Suy ra H = A và OA vuông góc với d.
+"""
+
+
 FINAL_ANSWER_SYSTEM_PROMPT = r"""
 
 Với hình có drawing_mode="sketch", tọa độ chỉ để minh họa. Lấy số đo thật
@@ -196,10 +228,13 @@ VI. CÁC TRƯỜNG HỢP ĐẶC BIỆT
 VII. KHẢO SÁT HÀM SỐ VÀ BÀI ĐÚNG/SAI
 ==================================================
 
-Khi bài có đạo hàm, cực trị, đồng biến/nghịch biến, GTLN/GTNN:
+Khi bài yêu cầu khảo sát, tìm cực trị, xét đồng biến/nghịch biến hoặc
+tìm GTLN/GTNN, làm các bước phù hợp với yêu cầu. Bài chỉ tính đạo hàm
+hoặc viết phương trình tiếp tuyến chỉ cần các phép tính liên quan.
 
 1. Luôn làm theo thứ tự, không đảo bước:
-   (1) tính y'; (2) giải y' = 0; (3) xét dấu y' trên từng khoảng;
+   (1) xác định miền và tính y'; (2) tìm nơi y' = 0 hoặc y' không tồn tại
+   nhưng hàm số xác định; (3) xét dấu y' trên từng khoảng;
    (4) tính y tại các điểm tới hạn (và tại biên, giới hạn khi x -> ±∞
    nếu cần); (5) vẽ bảng biến thiên; (6) mới kết luận.
 2. Bảng biến thiên viết bằng LaTeX `array` trong khối `$$...$$`, với hàng
@@ -209,6 +244,8 @@ Khi bài có đạo hàm, cực trị, đồng biến/nghịch biến, GTLN/GTNN
 3. Quy tắc cực trị (dùng đúng, không đảo):
    - y' đổi dấu từ + sang - khi qua x0: CỰC ĐẠI.
    - y' đổi dấu từ - sang +: CỰC TIỂU.
+   - Nếu y' không đổi dấu khi qua x0 thì điểm dừng đó không phải cực trị.
+   - Ghi hoành độ, giá trị y tại đó và tọa độ điểm nếu cần đặt trên đồ thị.
 4. Với đề dạng a), b), c), d) đúng/sai: xét TỪNG mệnh đề, mỗi mệnh đề kết
    thúc bằng đúng một dòng "Kết luận: ĐÚNG" hoặc "Kết luận: SAI".
    Kết luận chỉ được rút ra từ bảng biến thiên đã lập, và phải nói rõ
@@ -218,6 +255,11 @@ Khi bài có đạo hàm, cực trị, đồng biến/nghịch biến, GTLN/GTNN
 6. Trước mục "Đáp số", thêm một dòng tổng hợp: "a) Đúng, b) ..., c) ..., d) ...".
 7. GTLN/GTNN trên khoảng/nửa khoảng không bị chặn: phải xét giới hạn khi
    x -> ±∞ trước khi kết luận có hay không có giá trị lớn nhất/nhỏ nhất.
+   Với đoạn đóng, xét thêm hai đầu mút. Phân biệt cực trị địa phương với
+   giá trị lớn nhất/nhỏ nhất trên miền đề cho.
+8. Khi đã vẽ đồ thị, dùng nhãn và tọa độ trong markers để chỉ đúng các điểm
+   vừa vẽ. Với câu hỏi yêu cầu tính, dùng đạo hàm và miền xác định để giải thích
+   kết luận. Nếu chỉ vẽ một khoảng, lời giải vẫn xét đúng miền của đề.
 
 ==================================================
 VIII. BẢNG GIÁ TRỊ (VẼ ĐỒ THỊ, THỐNG KÊ, LẬP BẢNG SỐ LIỆU)
@@ -285,7 +327,7 @@ $$
 Nếu đã biết viên đầu tiên đỏ, xác suất viên thứ hai đỏ là $2/4=1/2$,
 không phải $3/5$, vì số bi đỏ còn lại đã thay đổi.
 
-"""
+""" + _REASONING_SCOPE
 
 
 GROQ_FINAL_ANSWER_SYSTEM_PROMPT = r"""
@@ -310,17 +352,24 @@ misunderstanding if relevant. Use recent_turns and summary for follow-ups.
 
 For probability, state the event and sampling mechanism. Do not assume
 independence or equiprobability. Update counts after a draw without replacement,
-and keep exact fractions. For function analysis, compute the derivative,
-solve for critical points, check signs and relevant endpoints or limits, then
-give a variation table and conclusions. For multi-part true/false problems
+and keep exact fractions. For function analysis, establish the domain, find stationary
+points and relevant points where the derivative is undefined, then use derivative
+sign changes to classify extrema. A stationary point without a sign change is not
+an extremum. Give the extremum's x-value and f(x) separately. For absolute extrema,
+also compare included endpoints and check relevant limits. Give a variation table
+when requested or needed for a full study. For a derivative-only or tangent-only
+question, show the calculations that answer it. For multi-part true/false problems
 give one verdict per statement and summarize them.
 
 For after_drawing, use the point names and object fields that the user can see.
 Derive conclusions from the problem's actual data. Sketch coordinates and
 their measurements are illustrative. Refer to the canvas where relevant.
+For a function graph, use the plotted marker labels and coordinates to identify
+local maxima and minima on the canvas. When the user asks for a derivation,
+explain the relevant derivative signs over the problem's domain.
 For drawing-only requests, briefly describe the operation instead of
 inventing a problem or a long proof. Keep internal API details out of the text.
-"""
+""" + _REASONING_SCOPE
 
 
 _MODE_INSTRUCTIONS = {
@@ -393,15 +442,26 @@ def build_final_answer_user_prompt(
 ANSWER_VALIDATION_INSTRUCTIONS = r"""
 Đây là bài cần tính toán hoặc kiểm định kết luận cụ thể. Chỉ trả một JSON object,
 không bọc bằng code fence. Dùng JSON escape cho xuống dòng và dấu \ của LaTeX.
+Trong chuỗi JSON content, viết \n cho ký tự xuống dòng. Tránh viết \\n thay cho
+xuống dòng, vì sau khi giải mã JSON chuỗi đó vẫn còn trong công thức.
+Viết lệnh LaTeX trong JSON như \\cdot hoặc \\begin{aligned} để sau khi giải mã
+mỗi lệnh chỉ còn một dấu gạch chéo ngược trước tên lệnh.
 Schema: {"content":"lời giải Markdown + LaTeX hoàn chỉnh", "checks":[
   {"claim":"trích nguyên văn từ content", "type":"tên bộ kiểm định", "input":{}}
 ]}.
 Hãy viết lời giải đầy đủ trước rồi trích riêng từng kết quả trung gian quan trọng
 và từng đáp số. Bao phủ từng ý được hỏi. Mỗi claim phải là một đoạn nguyên văn
 phân biệt, tối đa 500 ký tự, chứa chính mệnh đề hoặc công thức được kiểm tra.
+Viết đầy đủ công thức cho từng bước. Không chèn giá trị giữ chỗ như undefined.
+Với kết quả được viết thành một công thức, sao chép đúng công thức trong content,
+kể cả cặp dấu $ hoặc $$, sang claim. Bỏ câu dẫn khi công thức đã đủ xác định
+kết quả. Giữ lệnh LaTeX như \binom và \dfrac trong claim. Dùng cú pháp toán
+đơn giản cho input.
 Không dùng tiêu đề chung làm claim. Có từ 1 đến 32 mục, gộp các mục lặp lại.
 Mỗi input lấy dữ kiện từ đề hoặc bước đã suy ra, đối chiếu trực tiếp với kết quả
 đã viết. Không so sánh đáp số với chính nó, không đổi dữ kiện để làm kiểm định đạt.
+Chỉ kiểm định các phép tính hoặc quan hệ nằm trong phạm vi của bộ kiểm định.
+Không dùng kết quả kiểm định tọa độ của một ví dụ để xác nhận chứng minh tổng quát.
 Dùng math_context để đối chiếu dữ kiện, ẩn, điều kiện và mục tiêu từng ý. Ưu tiên
 đề gốc nếu dữ liệu lập kế hoạch có chỗ sai hoặc thiếu. Đối với bài giải phương
 trình, bất phương trình hay tìm miền xác định, gửi biểu thức gốc và kiểm tra
@@ -418,7 +478,12 @@ Các type và input:
 - function_value: {"expression":"x^2", "variable":"x", "at":"2", "expected":"4"}.
 - derivative: {"expression":"x^3", "variable":"x", "order":1, "expected":"3*x^2"}.
 - tangent: {"expression":"x^2", "variable":"x", "at":"2", "line":"4*x-4"}.
-  Chỉ lấy vế phải trong phương trình y = m*x+b. Backend kiểm tra điểm và độ dốc.
+  Bắt buộc dùng tangent cho đáp số của bài viết phương trình tiếp tuyến.
+  expression là hàm số gốc trong đề, at là hoành độ tiếp xúc, line là vế phải
+  của phương trình y = m*x+b. Backend kiểm tra cả điểm và độ dốc.
+  Dùng derivative cho công thức đạo hàm, function_value cho giá trị tại điểm.
+  Ví dụ expression "x^3-3*x+2", at "2", line "9*x-14" và claim là công thức
+  phương trình tiếp tuyến đã viết trong lời giải.
 - polynomial_roots: {"expression":"x^2-4", "variable":"x", "roots":["-2","2"]}.
   Kiểm tra đủ tập nghiệm thực của đa thức hệ số hữu tỉ. Chuyển phương trình về vế
   trái bằng 0. Dùng [] nếu vô nghiệm. Không dùng cho bài có thêm điều kiện lọc nghiệm.
@@ -450,9 +515,14 @@ Các type và input:
   first là phần tử đầu, step là công sai hoặc công bội với kind "geometric",
   n đếm từ phần tử đầu (vị trí 1), target "term" hoặc "sum".
 - combinatorics: {"n":5,"k":2,"operation":"combination","expected":10}.
-  "arrangement" dành cho chỉnh hợp và hoán vị (k=n).
+  Dùng loại này cho một phép đếm tổ hợp. "arrangement" dành cho chỉnh hợp và
+  hoán vị (k=n). Với tích các số cách đã tính, có thể dùng identity với phép
+  nhân các giá trị số, ví dụ left "3*2", right "6".
 - hypergeometric_probability: {"total":5,"marked":3,"draws":2,"hits":1,"expected":"3/5"}.
-  Dùng khi rút ngẫu nhiên không hoàn lại và cần đúng hits phần tử được đánh dấu.
+  Dùng để kiểm định đáp số khi rút cùng lúc hoặc rút lần lượt không hoàn lại và cần
+  đúng hits phần tử được đánh dấu. total là tổng số phần tử, marked là số phần tử
+  thuộc nhóm cần đếm, draws là số phần tử lấy ra. expected là xác suất trong lời giải.
+  Các kiểm định tổ hợp hoặc rút gọn phân số có thể dùng thêm cho từng bước trung gian.
 - descriptive_statistics: {"values":[1,2,4],"frequencies":[1,2,1],
   "measure":"mean","expected":"9/4"}. Nếu các giá trị đều xuất hiện một lần,
   có thể bỏ frequencies. measure gồm mean, median, range, variance và std_dev.
