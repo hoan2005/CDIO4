@@ -268,6 +268,7 @@ class CanvasPlanningFeatureTests(unittest.TestCase):
             ["draw_polygon_3d", "answer"],
         )
         self.assertEqual(len(incomplete_plan["tasks"]), 1)
+        self.assertTrue(completed["needs_symbolic_compute"])
 
         class FakeLLM:
             def generate_json(self, **_kwargs):

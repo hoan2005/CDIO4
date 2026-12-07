@@ -447,7 +447,7 @@ xuống dòng, vì sau khi giải mã JSON chuỗi đó vẫn còn trong công t
 Viết lệnh LaTeX trong JSON như \\cdot hoặc \\begin{aligned} để sau khi giải mã
 mỗi lệnh chỉ còn một dấu gạch chéo ngược trước tên lệnh.
 Schema: {"content":"lời giải Markdown + LaTeX hoàn chỉnh", "checks":[
-  {"claim":"trích nguyên văn từ content", "type":"tên bộ kiểm định", "input":{}}
+  {"label":"tên ngắn bằng tiếng Việt của kết quả", "claim":"trích nguyên văn từ content", "type":"tên bộ kiểm định", "input":{}}
 ]}.
 Hãy viết lời giải đầy đủ trước rồi trích riêng từng kết quả trung gian quan trọng
 và từng đáp số. Bao phủ từng ý được hỏi. Mỗi claim phải là một đoạn nguyên văn
@@ -475,6 +475,8 @@ input {} và trích rõ nhận định cần kiểm tra. Nếu đề thiếu d�
 Các type và input:
 - identity: {"left":"(x+1)^2", "right":"x^2+2*x+1"} (đẳng thức trên miền chung).
   Với phép tính số, left là phép tính từ dữ kiện, right là kết quả đã nêu.
+- pyramid_volume: {"base_area":"a^2","height":"h","expected":"a^2*h/3"}.
+  Dùng diện tích đáy và đường cao suy ra từ đề bài, kể cả khi chúng là biến.
 - function_value: {"expression":"x^2", "variable":"x", "at":"2", "expected":"4"}.
 - derivative: {"expression":"x^3", "variable":"x", "order":1, "expected":"3*x^2"}.
 - tangent: {"expression":"x^2", "variable":"x", "at":"2", "line":"4*x-4"}.

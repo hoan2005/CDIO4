@@ -11,6 +11,7 @@ Constraint schema dùng trong file này:
     {"type": "perpendicular_lines", "line_1": ["A", "B"], "line_2": ["C", "D"]}
     {"type": "parallel_lines", "line_1": ["A", "B"], "line_2": ["C", "D"]}
     {"type": "right_triangle", "points": ["A", "B", "C"], "right_angle_at": "A"}
+    {"type": "obtuse_angle", "points": ["B", "A", "C"]}
     {"type": "isosceles_triangle", "points": ["A", "B", "C"], "apex": "A"}
     {"type": "equilateral_triangle", "points": ["A", "B", "C"]}
     {"type": "equal_length", "segment_1": ["A", "B"], "segment_2": ["C", "D"]}
@@ -252,6 +253,30 @@ def check_right_triangle(c: dict, xyz: dict[str, Vector], tol: float) -> dict:
         if area2 <= tol:
             return _result("failed", c, "Tam giác suy biến.")
         return _result("verified", c, f"Tam giác vuông tại {right}.", dot_product=dot)
+    except (KeyError, ValueError, TypeError) as e:
+        return _result("failed", c, str(e))
+
+
+def check_obtuse_angle(c: dict, xyz: dict[str, Vector], tol: float) -> dict:
+    try:
+        first, vertex, last = c["points"]
+        a, b, d = (_point(name, xyz) for name in (first, vertex, last))
+        if not _same_dimension(a, b, d):
+            return _result("failed", c, "Các điểm không cùng số chiều.")
+        u, v = _sub(a, b), _sub(d, b)
+        length_u, length_v = _norm(u), _norm(v)
+        if min(length_u, length_v) <= tol:
+            return _result("failed", c, "Không xác định được góc vì có hai điểm trùng nhau.")
+        unit_u = [value / length_u for value in u]
+        unit_v = [value / length_v for value in v]
+        cosine = _dot(unit_u, unit_v)
+        sine = _norm([y - cosine * x for x, y in zip(unit_u, unit_v)])
+        if sine <= tol:
+            return _result("failed", c, "Ba điểm thẳng hàng, không tạo thành góc tù.")
+        ok = cosine < -tol
+        return _result("verified" if ok else "failed", c,
+                       f"Góc tại {vertex} {'là' if ok else 'không phải là'} góc tù.",
+                       dot_product=_dot(u, v))
     except (KeyError, ValueError, TypeError) as e:
         return _result("failed", c, str(e))
 
@@ -662,6 +687,7 @@ class ConstraintDispatcher:
             "perpendicular_lines": check_perpendicular_lines,
             "parallel_lines": check_parallel_lines,
             "right_triangle": check_right_triangle,
+            "obtuse_angle": check_obtuse_angle,
             "isosceles_triangle": check_isosceles_triangle,
             "equilateral_triangle": check_equilateral_triangle,
             "equal_length": check_equal_length,

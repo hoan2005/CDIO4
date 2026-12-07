@@ -96,6 +96,9 @@ và dữ liệu hội thoại, rồi chỉ trả một JSON theo mẫu sau:
 - Với số đo/nhãn đề cho, dùng input.measurement_labels. Ví dụ
   {"kind":"length","points":["A","B"],"text":"9 cm"} hoặc
   {"kind":"angle","points":["A","B","C"],"text":"60°"}. Giữ tên điểm, đơn vị và dấu.
+- Lệnh tô một mặt tam giác 3D dùng chính ba đỉnh được nêu. Nếu không có
+  đa giác trùng ba đỉnh đó, thêm draw_polygon_3d với fill_color và fill_only=true.
+  Nếu đã có đa giác, cập nhật fill_color của đa giác đó. Giữ kiểu nét của hình khối.
 - draw_point dùng name và coordinates, hoặc tham chiếu tên điểm đã có hay
   được dựng. Với draw_line, dùng extent="segment" cho đoạn nối hai đầu mút,
   như bán kính OA. Dùng extent="infinite" cho đường thẳng kéo dài hai phía,
@@ -124,7 +127,7 @@ _FALLBACK_PATTERNS = {
     "spatial_geometry": r"oxyz|mặt\s+phẳng|hình\s+hộp|lăng\s+trụ|hình\s+nón|hình\s+trụ|mặt\s+cầu|không\s+gian",
     "graphs": r"đồ\s+thị|hàm\s+số|vẽ\s+(?:hàm|tiếp\s+tuyến)|tiệm\s+cận|cực\s+(?:trị|đại|tiểu)|parabol|khảo\s+sát\s+(?:y\s*=|f\s*\()",
     "statistics": r"biểu\s+đồ|tần\s+số|ghép\s+nhóm",
-    "canvas": r"canvas|đổi\s+màu|xóa|xoá|đổi\s+nhãn|di\s+chuyển|đối\s+tượng",
+    "canvas": r"canvas|đổi\s+màu|\btô\b|xóa|xoá|đổi\s+nhãn|di\s+chuyển|đối\s+tượng",
     "algebra_expressions": r"rút\s+gọn|khai\s+triển|đa\s+thức|phân\s+số|căn\s+thức|phần\s+trăm|ước\s+chung|bội\s+chung|lũy\s+thừa",
     "equations": r"(?<!bất\s)phương\s+trình|tìm\s+nghiệm",
     "inequalities": r"bất\s+phương\s+trình|bất\s+đẳng\s+thức|miền\s+xác\s+định|điều\s+kiện\s+xác\s+định",

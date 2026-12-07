@@ -53,6 +53,22 @@ class TestConstraintSolver(unittest.TestCase):
             {"A":[0,0],"B":[3,4]})
         self.assertEqual(result["status"],"verified")
 
+    def test_obtuse_angle_requires_a_non_degenerate_angle_at_the_middle_point(self):
+        checker = Mock()
+        dispatcher = ConstraintDispatcher(llm_checker=checker)
+        constraint = {"type": "obtuse_angle", "points": ["B", "A", "C"]}
+        for c, expected in (
+            ([-2, 3], "verified"), ([2, 3], "failed"), ([0, 3], "failed"),
+            ([-2, 0], "failed"), ([0, 0], "failed"),
+        ):
+            with self.subTest(c=c):
+                result = dispatcher.validate(constraint, {"A": [0, 0], "B": [6, 0], "C": c})
+                self.assertEqual(result["status"], expected)
+                self.assertEqual(result["method"], "python")
+        result = dispatcher.validate(constraint, {"A": [0, 0, 0], "B": [6, 0, 0], "C": [-2, 0, 3]})
+        self.assertEqual(result["status"], "verified")
+        checker.assert_not_called()
+
     def test_validation_only_constraint_is_not_dropped(self):
         coords={"A":[0,0],"B":[3,4]}
         cons=[{"type":"ellipse_parameters","semi_major_axis":5,"semi_minor_axis":2}]

@@ -6,5 +6,10 @@
 - Với đổi màu hoặc kiểu nét, dùng `input.style` gồm `color`,
   `line_style`. Với đổi/ghi nhãn, chỉ điền `measurement_labels` cho
   phần cần cập nhật và giữ tọa độ, ràng buộc hiện có.
+- Tô mặt tam giác 3D dùng đúng ba đỉnh được nêu, ví dụ `["A","C","C'"]`.
+  Nếu tam giác đã có trên canvas, cập nhật chính đa giác đó bằng
+  `style.fill_color`. Nếu chỉ có các đỉnh trên một hình khối, thêm
+  `draw_polygon_3d` với ba đỉnh đó, `fill_color` và `fill_only=true`.
+  Màu tô chỉ áp dụng cho mặt tam giác. Giữ màu, nét và tọa độ của hình khối.
 - Tra cứu `canvas_objects` và `geometry_model` cho câu nối tiếp. Giữ
   quy ước đặt tên điểm và các phụ thuộc đã có.

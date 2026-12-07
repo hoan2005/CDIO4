@@ -724,7 +724,10 @@ export default function Canvas2D({
               const uy = ay / firstLength
               const vx = cx / lastLength
               const vy = cy / lastLength
-              const radius = angle.marker_size ?? 0.35
+              const markerSize = angle.marker_size ?? 0.35
+              const radius = angle.right_angle
+                ? Math.min(markerSize, 12 / Math.max(scale, scaleY), .15 * Math.min(firstLength, lastLength))
+                : markerSize
               const marker: number[] = []
 
               if (angle.right_angle) {

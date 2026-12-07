@@ -10,6 +10,7 @@ export const guideKey = (points: ScenePoint[]) =>
 function collectGuides(
   vertices: Record<string, ScenePoint>, relations: unknown[],
   drawnEdges: Set<string>, drawnFaces: Set<string>, constructions: Record<string, unknown>,
+  solidBase: Set<string>,
 ) {
   const edges: ScenePoint[][] = []
   const faces: ScenePoint[][] = []
@@ -32,7 +33,11 @@ function collectGuides(
     if (!raw || typeof raw !== 'object') continue
     const r = raw as Record<string, unknown>
     for (const field of ['line', 'line_1', 'line_2', 'segment', 'segment_1', 'segment_2']) add(r[field], 2)
-    for (const field of ['plane', 'plane_1', 'plane_2']) add(r[field], 3)
+    for (const field of ['plane', 'plane_1', 'plane_2']) {
+      const names = r[field]
+      if (Array.isArray(names) && names.every(name => solidBase.has(name))) continue
+      add(names, 3)
+    }
     if (['length', 'distance', 'segment_length', 'height', 'radius', 'diameter'].includes(String(r.type ?? r.kind))) add(r.points, 2)
     if ((r.type ?? r.kind) === 'angle' && Array.isArray(r.points) && r.points.length === 3) {
       add(r.points.slice(0, 2), 2)
@@ -58,8 +63,19 @@ function collectGuides(
     switch (raw.construct) {
       case 'midpoint': case 'point_on_line':
         add([a,b], 2); break
-      case 'perpendicular_foot':
-        add([a,result], 2); add([b,c], 2); break
+      case 'perpendicular_foot': {
+        add([a, result], 2)
+        add([b, c], 2)
+        const start = vertices[b], end = vertices[c], foot = vertices[result]
+        if (!start || !end || !foot) break
+        const direction = end.map((value, i) => value - start[i])
+        const lengthSquared = direction.reduce((sum, value) => sum + value * value, 0)
+        if (lengthSquared === 0) break
+        const parameter = direction.reduce((sum, value, i) => sum + value * (foot[i] - start[i]), 0) / lengthSquared
+        if (parameter < -1e-6) add([b, result], 2)
+        if (parameter > 1 + 1e-6) add([c, result], 2)
+        break
+      }
       case 'plane_perpendicular_foot':
         add([a,result], 2); add([b,c,d], 3); break
       case 'intersection': case 'line_intersection':
@@ -104,8 +120,12 @@ export function geometryGuides(
     if (obj.kind === 'equal_segments' && Array.isArray(obj.segments)) {
       obj.segments.forEach(s => relations.push({segment: [s.start, s.end]}))
     }
-    layers.push({vertices, relations, constructions: (obj.constructions ?? {}) as Record<string, unknown>})
+    const solidBase = new Set<string>(
+      dimension === '3d' && ['pyramid', 'prism'].includes(String(obj.kind)) && Array.isArray(obj.base_order)
+        ? obj.base_order : [],
+    )
+    layers.push({vertices, relations, solidBase, constructions: (obj.constructions ?? {}) as Record<string, unknown>})
   }
   // Register every visible boundary before deriving any additional strokes.
-  return layers.map(l => collectGuides(l.vertices, l.relations, drawnEdges, drawnFaces, l.constructions))
+  return layers.map(l => collectGuides(l.vertices, l.relations, drawnEdges, drawnFaces, l.constructions, l.solidBase))
 }

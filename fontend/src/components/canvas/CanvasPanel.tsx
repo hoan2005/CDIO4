@@ -1,4 +1,4 @@
-
+import { useState } from 'react'
 import {
   useAppStore,
 } from '@/store/useAppStore'
@@ -14,6 +14,8 @@ import Canvas3D from './Canvas3D'
 // ============================================================
 
 export default function CanvasPanel({ onHideCanvas }: { onHideCanvas: () => void }) {
+  const [showAxes, setShowAxes] = useState(true)
+  const [showGrid, setShowGrid] = useState(true)
 
   // ==========================================================
   // LẤY STATE TỪ ZUSTAND
@@ -304,18 +306,22 @@ export default function CanvasPanel({ onHideCanvas }: { onHideCanvas: () => void
 
         {/* Mô tả chế độ hiện tại */}
 
-        {canvasMode === '3d' && <div
-          style={{
-            fontSize: '12px',
-            color: '#64748b',
-          }}
-        >
-
-          Không gian 3 chiều • Hình khối • Hình học không gian
-
-        </div>}
-
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, pointerEvents: 'auto' }}>
+          {canvasMode === '3d' && [
+            { label: 'Hệ trục', visible: showAxes, toggle: () => setShowAxes(value => !value) },
+            { label: 'Lưới', visible: showGrid, toggle: () => setShowGrid(value => !value) },
+          ].map(({ label, visible, toggle }) => (
+            <button key={label} type="button" aria-pressed={visible} onClick={toggle}
+              style={{
+                padding: '7px 10px', borderRadius: 8, cursor: 'pointer', whiteSpace: 'nowrap',
+                border: `1px solid ${visible ? '#BFDBFE' : '#E2E8F0'}`,
+                background: visible ? '#EFF6FF' : '#FFFFFF',
+                color: visible ? '#1D4ED8' : '#475569',
+                fontSize: 12, fontWeight: 600,
+              }}>
+              {label}
+            </button>
+          ))}
           {canvasMode === '2d' && (
             <div
               style={{
@@ -406,38 +412,13 @@ export default function CanvasPanel({ onHideCanvas }: { onHideCanvas: () => void
               objects={
                 canvasObjects
               }
+              showAxes={showAxes}
+              showGrid={showGrid}
               onSendMessage={sendMessage}
               onConnectPoints={connectCanvasPoints}
             />
 
           )}
-
-          {/* ==================================================
-              CANVAS LABEL
-          ================================================== */}
-
-          {canvasMode === '3d' && <div
-            style={{
-              position: 'absolute',
-              top: '12px',
-              left: '12px',
-              zIndex: 10,
-              pointerEvents: 'none',
-              padding: '6px 10px',
-              borderRadius: '7px',
-              background: 'rgba(255,255,255,0.92)',
-              border: '1px solid #e2e8f0',
-              boxShadow:
-                '0 2px 6px rgba(15, 23, 42, 0.08)',
-              fontSize: '11px',
-              fontWeight: 600,
-              color: '#475569',
-            }}
-          >
-
-            KHÔNG GIAN 3D
-
-          </div>}
 
         </div>
 

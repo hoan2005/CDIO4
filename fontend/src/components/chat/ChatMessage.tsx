@@ -146,6 +146,12 @@ export default function ChatMessage({
               {message.answer_validation && (
                 <ValidationSummary report={message.answer_validation} />
               )}
+              {!!message.verified_geometry?.length && (
+                <section style={{ fontSize: 13 }} aria-label="Kiểm định hình vẽ">
+                  <p><strong>Ràng buộc hình vẽ đã kiểm định</strong></p>
+                  <ul>{message.verified_geometry.map(label => <li key={label}>{label}</li>)}</ul>
+                </section>
+              )}
               {message.llm_models && message.llm_models.length > 0 && (
                 <ul style={{ color: '#64748B', fontSize: '12px', listStyle: 'none', padding: 0 }}>
                   {message.llm_models.map(({ stage, provider, model }) => (
@@ -390,6 +396,7 @@ export default function ChatMessage({
 
 
 function ValidationSummary({ report }: { report: AnswerValidation }) {
+  const verified = report.checks.filter(check => check.status === 'verified')
   const unchecked = report.checks.filter(check => check.status === 'unchecked')
   let summary = 'Chưa có tỷ lệ kiểm định'
   if (report.ratio !== null) {
@@ -407,6 +414,18 @@ function ValidationSummary({ report }: { report: AnswerValidation }) {
   return (
     <section aria-label="Kiểm định lời giải" style={{ marginTop: '12px', fontSize: '13px' }}>
       <p><strong>{summary}</strong></p>
+      {verified.length > 0 && (
+        <ul>
+          {verified.map(({ label, claim }, index) => (
+            <li key={index}>
+              {label && <strong>{label}</strong>}
+              <ReactMarkdown remarkPlugins={[remarkMath]} rehypePlugins={[rehypeKatex]}>
+                {formatChatMathMarkdown(claim)}
+              </ReactMarkdown>
+            </li>
+          ))}
+        </ul>
+      )}
       {unchecked.length > 0 && (
         <>
           <p>Các mục sau chưa được backend kiểm định.</p>

@@ -1,11 +1,21 @@
 # Local configuration and credentials
-/backend/.env
 .env
 .env.*
 !.env.example
 !.env.sample
 !.env.template
 /.aws/
+.npmrc
+.pypirc
+.netrc
+_netrc
+*.key
+*.pem
+*.p12
+*.pfx
+
+# Local agent workspace
+/.kilo/
 
 # Python
 __pycache__/
@@ -32,7 +42,3 @@ pnpm-debug.log*
 *.log
 .DS_Store
 Thumbs.db
-
-/backend/.env
-
-/backend/.env

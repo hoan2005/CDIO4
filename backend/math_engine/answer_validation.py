@@ -31,7 +31,7 @@ _INTEGER_BINOMIAL = re.compile(r"\\[dt]?binom\s*\{\s*(\d+)\s*\}\s*\{\s*(\d+)\s*\
 _NUMERIC_FRACTION = re.compile(r"[+-]?\d+/[+-]?\d+")
 _FORMULA_CHECKS = frozenset({
     "identity", "function_value", "derivative", "tangent", "combinatorics",
-    "hypergeometric_probability", "binomial_probability",
+    "hypergeometric_probability", "binomial_probability", "pyramid_volume",
 })
 _INTEGER_EXPONENT = re.compile(r"\^\{\s*([+-]?\d+)\s*\}")
 _DERIVATIVE_NOTATION = re.compile(r"[a-z]'{1,2}\([a-z]\)")
@@ -152,6 +152,13 @@ def _identity(data):
     if not left.free_symbols and not right.free_symbols:
         return _compare(_evaluate_real(left, {}), _evaluate_real(right, {}), "Hai vế")
     return _compare(left, right, "Hai vế")
+
+
+def _pyramid_volume(data):
+    base_area, height, expected = (_expression(data[field]) for field in ("base_area", "height", "expected"))
+    if base_area.is_positive is False or height.is_positive is False:
+        return False, "Diện tích đáy và chiều cao phải dương."
+    return _compare(base_area * height / 3, expected, "Thể tích hình chóp")
 
 
 def _function(data):
@@ -617,6 +624,7 @@ def _geometry(data):
 
 _VALIDATORS = {
     "identity": _identity, "function_value": _function_value, "derivative": _derivative,
+    "pyramid_volume": _pyramid_volume,
     "tangent": _tangent, "polynomial_roots": _polynomial_roots,
     "binomial_probability": _binomial_probability, "geometry": _geometry,
     "substitution": _substitution, "rational_equation": _rational_equation,
@@ -745,6 +753,9 @@ def validate_claims(content, checks):
         previous = reports.get(key)
         if previous is None or status == "failed" or (status == "verified" and previous["status"] == "unchecked"):
             reports[key] = {"claim": claim, "type": check_type, "status": status, "reason": reason}
+            label = check.get("label")
+            if isinstance(label, str) and label.strip():
+                reports[key]["label"] = label.strip()[:100]
     return list(reports.values())
 
 

@@ -64,6 +64,7 @@ def draw_polygon_3d(input_data: dict, state: dict = None) -> dict:
         "vertex_order": names,
         "edges": edges,
         **({"fill_color": fill_color.strip()} if fill_color else {}),
+        **({"fill_only": True} if fill_color and input_data.get("fill_only") is True else {}),
         **common_fields(input_data),
     }
 

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from math import isfinite
-from typing import Any
+from typing import Any, Callable
 
 from geometry_validator.constraint_dispatcher import ConstraintDispatcher
 from geometry_validator.coordinate_repair import CoordinateRepair
@@ -46,6 +46,7 @@ class GeometryValidationController:
         error_summary: str | None = None,
         state_context: dict[str, Any] | None = None,
         allow_llm: bool = True,
+        recompute_constructions: Callable[[dict], dict] | None = None,
     ) -> dict[str, Any]:
         """Kiểm tra candidate và sửa tọa độ, không cập nhật StateManager."""
 
@@ -89,6 +90,14 @@ class GeometryValidationController:
 
         max_attempts = self.max_repair_attempts if allow_llm else 0
         for attempt in range(max_attempts + 1):
+            if recompute_constructions is not None:
+                try:
+                    candidate = recompute_constructions(candidate)
+                except ValueError as exc:
+                    return self._failure(
+                        original, [], controls, str(exc), constraints=constraints_working,
+                        attempts=attempt, repair_history=repair_history,
+                    )
             # Luôn kiểm tra toàn bộ constraints trên candidate hiện tại.
             try:
                 results = self.dispatcher.validate_many(

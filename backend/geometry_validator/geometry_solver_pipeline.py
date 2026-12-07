@@ -5,7 +5,7 @@ Không tự gọi ConstructionSolver vì điểm dựng phải được xử lý
 """
 from __future__ import annotations
 from copy import deepcopy
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 try:
     from .coordinate_solver_controller import CoordinateSolverController
 except ImportError:
@@ -26,13 +26,15 @@ class GeometrySolverPipeline:
                            constraints: Sequence[Mapping[str, Any]],
                            coordinate_control: Mapping[str, Mapping[str, Any]] | None = None,
                            state_context: Mapping[str, Any] | None = None,
-                           error_summary: str = "Kiểm tra toàn bộ ràng buộc hình học.") -> dict:
+                           error_summary: str = "Kiểm tra toàn bộ ràng buộc hình học.",
+                           recompute_constructions: Callable[[dict], dict] | None = None) -> dict:
         candidate = deepcopy(dict(coordinates))
         controls = dict(coordinate_control or {})
         validation_args = {
             "constraints": list(constraints),
             "coordinate_control": controls,
             "state_context": dict(state_context or {}),
+            "recompute_constructions": recompute_constructions,
         }
         solve_attempts = []
         validated = None
@@ -58,7 +60,7 @@ class GeometrySolverPipeline:
                 failure_count = sum(
                     item["status"] in {"failed", "uncertain"} for item in validated["results"]
                 )
-                if failure_count <= best_failure_count:
+                if validated["results"] and failure_count <= best_failure_count:
                     candidate = solved["coordinates"]
                     best_failure_count = failure_count
                 if validated["success"]:

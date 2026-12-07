@@ -923,6 +923,16 @@ Tam giác ABC cân tại A:
   "apex": "A"
 }
 
+Góc BAC tù:
+
+{
+  "type": "obtuse_angle",
+  "points": ["B", "A", "C"]
+}
+
+Đỉnh góc nằm ở giữa danh sách points. Chọn tọa độ phác họa sao cho
+tích vô hướng AB · AC âm và ba đỉnh không thẳng hàng.
+
 Tam giác ABC đều:
 
 {

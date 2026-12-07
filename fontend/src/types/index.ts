@@ -169,6 +169,7 @@ export interface Polygon3DObject extends ObjectStyle {
   vertex_order: string[]
   edges?: Array<{ start: string; end: string }>
   fill_color?: string
+  fill_only?: boolean
   role?: string
   constraints?: unknown[]
 }
@@ -318,6 +319,7 @@ export interface AnswerValidation {
   ratio: number | null
   checks: {
     claim: string
+    label?: string
     type?: string
     proposed_claim?: string
     status: 'verified' | 'unchecked' | 'failed'
@@ -336,6 +338,7 @@ export interface Message {
   llm_progress?: LLMProgress
   llm_models?: LLMModel[]
   answer_validation?: AnswerValidation
+  verified_geometry?: string[]
   attachments?: ChatAttachments
 }
 

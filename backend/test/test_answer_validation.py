@@ -227,6 +227,50 @@ class AnswerFlowTests(unittest.TestCase):
         self.assertEqual(body["message"]["answer_validation"]["attempts"], 2)
         self.assertEqual(body["message"]["content"], draft["content"])
 
+    def test_draws_and_solves_the_square_pyramid_in_one_request_without_a_model(self):
+        question = (
+            "Vẽ hình chóp S.ABCD, trong đó đáy ABCD là hình vuông và SA vuông góc "
+            "với mặt phẳng đáy. Tính thể tích theo cạnh đáy a và chiều cao h."
+        )
+        with (
+            patch.object(xuly_chatbot.llm_client, "generate_json", side_effect=AssertionError("unexpected model call")),
+            patch.object(xuly_chatbot.llm_client, "generate_text", side_effect=AssertionError("unexpected model call")),
+            patch("builtins.print"),
+        ):
+            response = self.ask(question)
+            repeated = self.ask(question)
+
+        self.assertTrue(response["success"], response)
+        pyramid, marker = response["canvas"]["add"]
+        self.assertEqual(pyramid["base_order"], ["A", "B", "C", "D"])
+        self.assertEqual(pyramid["vertices"]["A"][:2], pyramid["vertices"]["S"][:2])
+        self.assertEqual(pyramid["faces"][0], ["A", "B", "C", "D"])
+        self.assertEqual(marker["points"], ["S", "A", "B"])
+        self.assertTrue(marker["right_angle"])
+        message = response["message"]
+        self.assertIn("$SA=h$", message["content"])
+        self.assertIn(r"$V=\dfrac{a^2 h}{3}$", message["content"])
+        self.assertEqual(message["answer_validation"]["ratio"], 1)
+        self.assertEqual(
+            [check["label"] for check in message["answer_validation"]["checks"]],
+            ["Diện tích đáy ABCD", "Thể tích hình chóp S.ABCD"],
+        )
+        self.assertEqual(message["verified_geometry"], [
+            "Hình bình hành ABCD", "AB ⟂ BC", "AB = BC", "SA ⟂ (ABCD)",
+        ])
+        self.assertEqual(response["validation"][0]["validation_level"], "python_verified")
+        self.assertEqual(repeated["message"]["content"], message["content"])
+        self.assertEqual(repeated["message"]["verified_geometry"], message["verified_geometry"])
+        self.assertEqual(repeated["canvas"]["add"], [])
+        self.assertEqual(repeated["canvas"]["update"], [])
+
+    def test_symbolic_pyramid_volume_rejects_a_missing_factor_of_one_third(self):
+        formula = "$V=a^2 h$"
+        [check] = validate_claims(formula, [
+            claim(formula, "pyramid_volume", base_area="a^2", height="h", expected="a^2*h"),
+        ])
+        self.assertEqual(check["status"], "failed")
+
     def test_failed_answer_cannot_appear_by_dropping_or_downgrading_the_check(self):
         draft = tangent("3*x-2")
         skipped = {"content": draft["content"], "checks": [claim(draft["content"], "unsupported")]}

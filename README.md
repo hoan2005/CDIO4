@@ -87,12 +87,15 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-Trên Windows PowerShell, kích hoạt môi trường bằng:
+Trên Windows PowerShell, chạy các lệnh sau từ thư mục gốc của dự án:
 
 ```powershell
+python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 ```
+
+Nếu PowerShell báo chặn chạy script, đặt `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned` rồi chạy lại lệnh kích hoạt. Thiết lập này chỉ áp dụng cho terminal hiện tại.
 
 Thiết lập các biến môi trường cần thiết. `PROJECT_NAME` và `PORT` được đọc khi
 backend khởi động. Có thể đặt các biến dưới đây trong `.env` ở thư mục gốc.

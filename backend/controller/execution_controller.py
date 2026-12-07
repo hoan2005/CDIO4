@@ -243,7 +243,7 @@ class ExecutionController:
                 if key not in metadata_fields
             }
 
-            style_aliases = ("color", "line_style")
+            style_aliases = ("color", "line_style", "fill_color")
             incoming_style = patch.get("style")
             if isinstance(incoming_style, dict) or any(field in patch for field in style_aliases):
                 style = {field: current[field] for field in style_aliases if field in current}

@@ -534,6 +534,9 @@ def _new_response(conversation_id: str, content: str, canvas: Optional[dict] = N
                   success: bool = True, errors: Optional[list] = None,
                   validation: Optional[list] = None,
                   answer_validation: Optional[dict] = None) -> Dict[str, Any]:
+    verified_geometry = list(dict.fromkeys(
+        label for report in (validation or []) for label in report.get("verified_constraints", [])
+    ))
     return {
         "conversation_id": conversation_id,
         "success": success,
@@ -543,6 +546,7 @@ def _new_response(conversation_id: str, content: str, canvas: Optional[dict] = N
             "content": content,
             "timestamp": int(time.time()),
             **({"answer_validation": answer_validation} if answer_validation is not None else {}),
+            **({"verified_geometry": verified_geometry} if verified_geometry else {}),
         },
         "canvas": canvas if canvas is not None else _empty_canvas(),
         "errors": errors or [],
@@ -761,6 +765,25 @@ def _constraint_replacement_key(constraint: dict) -> str:
         normalized.pop(field, None)
 
     return json.dumps(normalized, sort_keys=True, ensure_ascii=False, default=str)
+
+
+def _verified_constraint_label(result: dict) -> str:
+    constraint = result["constraint"]
+    kind = constraint.get("type")
+    if kind == "parallelogram":
+        return f"Hình bình hành {''.join(constraint['points'])}"
+    if kind == "perpendicular_line_plane":
+        return f"{''.join(constraint['line'])} ⟂ ({''.join(constraint['plane'])})"
+    if kind in {"perpendicular_lines", "parallel_lines", "equal_length"}:
+        fields = ("segment_1", "segment_2") if kind == "equal_length" else ("line_1", "line_2")
+        segments = [constraint.get(field) for field in fields]
+        if all(isinstance(segment, (list, tuple)) for segment in segments):
+            relation = {"perpendicular_lines": "⟂", "parallel_lines": "∥", "equal_length": "="}[kind]
+            first, second = ("".join(segment) for segment in segments)
+            return f"{first} {relation} {second}"
+    involved = ", ".join(sorted(_constraint_point_names(constraint)))
+    description = result.get("reason") or f"Ràng buộc {kind or 'hình học'}"
+    return f"{description.rstrip('.')} ({involved})" if involved else description
 
 
 def _validate_geometry_tasks(
@@ -1028,6 +1051,23 @@ def _validate_geometry_tasks(
         for name in computed:
             all_controls[name] = {"source": "construction", "fixed": False, "editable": True}
 
+    computed_specs = {
+        name: item["constructions"][name]
+        for item in task_data for name in item["computed"]
+    }
+
+    def recompute_constructions(candidate: dict) -> dict:
+        points = {**all_coords, **candidate}
+        constructed = construction_solver.solve({
+            "coordinates": {name: point for name, point in points.items() if name not in computed_specs},
+            "constructions": computed_specs,
+            "canvas_objects": state.get("canvas_objects") or {},
+        })
+        if not constructed["success"]:
+            details = "; ".join(constructed["errors"] or ["Không tính được các điểm phụ thuộc."])
+            raise ValueError(f"Không thể tính lại phép dựng: {details}")
+        return {**candidate, **constructed["computed_points"]}
+
     # Solve toàn bộ constraint của request trên pool điểm thuộc request, không kéo
     # mọi điểm cũ không liên quan trên canvas vào hệ tối ưu. Sau đó kiểm định lại
     # TOÀN BỘ constraint gốc bằng ConstraintDispatcher/LLM fallback/CoordinateRepair.
@@ -1053,6 +1093,7 @@ def _validate_geometry_tasks(
                     "validation_scope": "all_tasks_in_request",
                 },
                 error_summary="Giải và kiểm tra tổng hợp tất cả constraints trong một request.",
+                recompute_constructions=recompute_constructions if computed_specs else None,
             )
         if result.get("success"):
             # Merge nghiệm đã giải vào pool chung; các điểm state không liên quan giữ nguyên.
@@ -1114,6 +1155,10 @@ def _validate_geometry_tasks(
         except (KeyError, TypeError, ValueError) as exc:
             return {"ok": False, "task_id": item["task"]["id"], "message": str(exc), "reports": reports}
     final_results = result.get("results") or []
+    reports[-1]["verified_constraints"] = [
+        _verified_constraint_label(check) for check in final_results
+        if check.get("status") == "verified" and check.get("method") == "python"
+    ]
     if state_constraint_entries:
         state_validation = []
         for constraint_id, constraint in state_constraint_entries.items():
@@ -1392,9 +1437,29 @@ def _math_context(plan: Dict[str, Any]) -> list[dict]:
     ]
 
 
+def _verified_local_answer(plan: Dict[str, Any]) -> tuple[str, dict] | None:
+    draft = plan.get("_local_answer")
+    if draft is None:
+        return None
+    checks = validate_claims(draft["content"], draft["checks"])
+    if checks and all(check["status"] == "verified" for check in checks):
+        return draft["content"], answer_validation_report("verified", 1, checks)
+    logger.error("Lời giải do backend tạo không vượt qua kiểm định: %s", checks)
+    return None
+
+
 def _answer_math_only(question: str, conversation_id: str, state: Dict[str, Any],
                       plan: Dict[str, Any]) -> Dict[str, Any]:
     """Sinh và kiểm định lời giải cho câu hỏi không cần vẽ."""
+    if local := _verified_local_answer(plan):
+        answer, report = local
+        geometry_checks = plan["_local_answer"].get("geometry_checks", [])
+        validation = [{
+            "validation_level": "python_verified",
+            "verified_constraints": [_verified_constraint_label(check) for check in geometry_checks],
+        }] if geometry_checks else None
+        state_manager.add_turn(conversation_id, question, answer)
+        return _new_response(conversation_id, answer, validation=validation, answer_validation=report)
     prompt = build_final_answer_user_prompt(
         mode="math_only",
         question=question,
@@ -1423,8 +1488,12 @@ def _explain_after_drawing(
     exec_result: Dict[str, Any],
     plan: Dict[str, Any],
     reports: List[dict],
-) -> tuple[str, dict]:
+) -> tuple[str, dict | None]:
     """Sau khi vẽ: gửi câu hỏi + tọa độ mới (không gửi constraint) để LLM giải thích."""
+    if confirmation := plan.get("_canvas_confirmation"):
+        return confirmation, None
+    if local := _verified_local_answer(plan):
+        return local
     state = state_manager.get_state(conversation_id)
 
     # Tọa độ đang có trên canvas; điểm của task vừa chạy (đã kiểm tra/sửa) ghi đè.

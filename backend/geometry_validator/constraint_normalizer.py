@@ -105,6 +105,11 @@ class ConstraintNormalizer:
                     if dim != 3 or not isinstance(plane, (list, tuple)) or len(plane) != 3 or not 0 <= angle <= 90:
                         raise ConstraintNormalizationError("Góc đường–mặt cần 3 điểm mặt phẳng và số đo từ 0 đến 90 độ.")
                     add(typ, [*line, *(self._name(n) for n in plane)], raw, angle)
+                elif typ == "obtuse_angle":
+                    points = raw.get("points")
+                    if not isinstance(points, (list, tuple)) or len(points) != 3:
+                        raise ConstraintNormalizationError("obtuse_angle cần 3 điểm, với đỉnh góc ở giữa.")
+                    add(typ, [self._name(name) for name in points], raw)
                 elif typ=="right_triangle":
                     pp=raw.get("points")
                     if not isinstance(pp,(list,tuple)) or len(pp)!=3: raise ConstraintNormalizationError("right_triangle cần 3 điểm")

@@ -153,6 +153,49 @@ class ConstructionSolverTests(unittest.TestCase):
 
 
 class GeometryModelTests(unittest.TestCase):
+    def test_obtuse_triangle_recomputes_the_external_altitude_after_solving(self):
+        tasks = [
+            {"id": "triangle", "domain": "geometry", "operation": "draw_polygon_2d", "input": {
+                "vertices": ["A", "B", "C"],
+                "coordinates": {"A": [0, 0], "B": [6, 0], "C": [2, 3]},
+                "drawing_mode": "sketch",
+                "constraints": [{"type": "obtuse_angle", "points": ["B", "A", "C"]}],
+            }},
+            {"id": "foot", "domain": "geometry", "operation": "draw_point", "depends_on": ["triangle"], "input": {
+                "name": "H", "coordinates": {"H": [2, 0]},
+                "constructions": {"H": {"construct": "perpendicular_foot", "depends_on": ["C", "A", "B"]}},
+            }},
+            {"id": "altitude", "domain": "geometry", "operation": "draw_line", "depends_on": ["foot"], "input": {
+                "name": "CH", "points": ["C", "H"], "extent": "segment",
+            }},
+        ]
+        manager = StateManager()
+        state = manager.get_state("external-altitude")
+        with (
+            patch.object(chatbot.geometry_controller.dispatcher, "llm_checker") as checker,
+            patch.object(chatbot.geometry_controller.repairer, "repair_provider") as repair,
+        ):
+            validation = _validate_geometry_tasks(tasks, state, "external-altitude")
+        self.assertTrue(validation["ok"], validation)
+        self.assertEqual(validation["reports"][0]["validation_level"], "python_verified")
+        checker.assert_not_called()
+        repair.assert_not_called()
+
+        result = ExecutionController(manager).run({"tasks": tasks}, state)
+        self.assertTrue(result["success"], result)
+        objects = manager.get_state("external-altitude")["canvas_objects"]
+        triangle = next(item for item in objects.values() if item.get("vertices") == ["A", "B", "C"])
+        a, b, c = (triangle["coordinates"][name] for name in "ABC")
+        altitude = next(item for item in objects.values() if item.get("point_names") == ["C", "H"])
+        self.assertEqual(altitude["points"][0], c)
+        h = altitude["points"][1]
+        ab_x, ab_y = b[0] - a[0], b[1] - a[1]
+        ah_x, ah_y = h[0] - a[0], h[1] - a[1]
+        self.assertLess(ab_x * ah_x + ab_y * ah_y, 0)
+        self.assertAlmostEqual(ab_x * ah_y - ab_y * ah_x, 0)
+        self.assertAlmostEqual(ab_x * (c[0] - h[0]) + ab_y * (c[1] - h[1]), 0)
+        self.assertEqual(objects["point_H"]["position"], h)
+
     def test_model_indexes_points_constructions_and_reverse_dependencies(self):
         model = build_geometry_model({
             "point_A": {"id": "point_A", "kind": "point", "label": "A", "position": [0, 0]},

@@ -10,6 +10,7 @@ from typing import Any, Dict, List, Optional
 from math_engine.draw.Common import clean_vertex_names, positive_number
 from task_domains import EXECUTION_DOMAINS, normalize_domain
 
+from .canvas_face_fill import plan_triangle_fill
 from .llm_client import LLMClient, LLMClientError
 from .planning_skills import (
     CALCULATION_SKILLS,
@@ -19,6 +20,7 @@ from .planning_skills import (
     validate_skill_selection,
 )
 from .prompt import build_orchestrator_user_prompt
+from .square_pyramid_volume import plan_square_pyramid_volume
 
 
 logger = logging.getLogger(__name__)
@@ -61,6 +63,7 @@ ANSWER_REQUEST_PATTERN = re.compile(
     r"bao nhiêu|giá trị|answer|solve|calculate|compute|prove|find)\b",
     re.IGNORECASE,
 )
+COMPUTE_REQUEST_PATTERN = re.compile(r"\b(?:tính(?!\s+chất\b)|rút gọn|calculate|compute)\b", re.IGNORECASE)
 
 
 class PlanValidationError(ValueError):
@@ -210,10 +213,14 @@ def ensure_answer_task(plan: Dict[str, Any], user_message: str) -> Dict[str, Any
         isinstance(task, dict) and task.get("operation") == "answer"
         for task in tasks
     )
-    if not has_canvas_task or has_answer_task or not ANSWER_REQUEST_PATTERN.search(user_message):
+    if not has_canvas_task or not ANSWER_REQUEST_PATTERN.search(user_message):
         return plan
 
     updated = dict(plan)
+    if COMPUTE_REQUEST_PATTERN.search(user_message):
+        updated["needs_symbolic_compute"] = True
+    if has_answer_task:
+        return updated
     updated_tasks = list(tasks)
     task_ids = {
         task.get("id") for task in updated_tasks
@@ -807,6 +814,15 @@ class Orchestrator:
             raise ValueError("user_message không được để trống.")
 
         state = state or {}
+        if face_plan := plan_triangle_fill(user_message, state):
+            normalized = validate_plan(face_plan)
+            normalized["_canvas_confirmation"] = face_plan["_canvas_confirmation"]
+            return normalized
+        state_points = set((state.get("geometry_model") or {}).get("points") or {})
+        if volume_plan := plan_square_pyramid_volume(user_message, state, state_points):
+            normalized = validate_plan(volume_plan, point_names=state_points)
+            normalized["_local_answer"] = volume_plan["_local_answer"]
+            return normalized
         sample_fields = {"function": {"points", "segments"}, "area_between": {"bands"}}
         canvas_objects = {
             object_id: {
@@ -823,7 +839,6 @@ class Orchestrator:
             geometry_model=state.get("geometry_model", {}),
         )
 
-        state_points = set((state.get("geometry_model") or {}).get("points") or {})
         simple_cube = _SIMPLE_CUBE_REQUEST.fullmatch(user_message.strip())
         try:
             selection = self.llm_client.generate_json(

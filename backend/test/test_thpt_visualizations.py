@@ -9,7 +9,7 @@ from controller import xuly_chatbot
 from main import app
 from math_engine.draw.draw_2D import draw_function, draw_histogram
 from math_engine.draw.draw_2D_3D import draw_line, draw_plane
-from math_engine.draw.draw_3D import draw_cone, draw_cylinder, draw_sphere
+from math_engine.draw.draw_3D import draw_cone, draw_cube, draw_cylinder, draw_sphere
 from math_engine.draw.function_graph import draw_area_between
 
 
@@ -57,6 +57,64 @@ class GraphTests(unittest.TestCase):
 
 
 class GeometryAndStatisticsTests(unittest.TestCase):
+    def test_chat_fills_only_the_named_triangle_and_reuses_it_on_recolor(self):
+        vertices = ["A", "B", "C", "D", "A'", "B'", "C'", "D'"]
+        coordinates = dict(zip(vertices, (
+            [0, 0, 0], [1, 0, 0], [1, 1, 0], [0, 1, 0],
+            [0, 0, 1], [1, 0, 1], [1, 1, 1], [0, 1, 1],
+        )))
+        cube = draw_cube({"vertices": vertices, "coordinates": coordinates})
+        conversation_id = str(uuid4())
+        manager = xuly_chatbot.state_manager
+        self.addCleanup(manager.delete_conversation, conversation_id)
+        manager.add_object(conversation_id, cube)
+
+        with (
+            patch.object(xuly_chatbot.llm_client, "generate_json") as generate_plan,
+            patch.object(xuly_chatbot, "_generate_text") as explain,
+            patch("builtins.print"),
+            TestClient(app) as client,
+        ):
+            first = client.post("/chat", json={
+                "message": "tô màu vàng nhạt cho tam giá ACC`", "conversation_id": conversation_id,
+            })
+            second = client.post("/chat", json={
+                "message": "Tô mặt phẳng (C′AC) màu xanh dương nhạt.", "conversation_id": conversation_id,
+            })
+            missing = client.post("/chat", json={
+                "message": "Tô màu vàng nhạt cho mặt phẳng ACX", "conversation_id": conversation_id,
+            })
+        generate_plan.assert_not_called()
+        explain.assert_not_called()
+
+        self.assertEqual(first.status_code, 200)
+        body = first.json()
+        self.assertTrue(body["success"], body)
+        self.assertEqual(body["message"]["content"], "Mình đã tô màu vàng nhạt cho mặt tam giác ACC'.")
+        self.assertNotIn("answer_validation", body["message"])
+        self.assertEqual(body["canvas"]["update"], [])
+        face, = body["canvas"]["add"]
+        self.assertEqual(face["vertices"], {name: coordinates[name] for name in ["A", "C", "C'"]})
+        self.assertEqual(face["fill_color"], "#FDE68A")
+        self.assertTrue(face["fill_only"])
+
+        self.assertEqual(second.status_code, 200)
+        recolored = second.json()
+        self.assertTrue(recolored["success"], recolored)
+        self.assertEqual(recolored["canvas"]["add"], [])
+        updated, = recolored["canvas"]["update"]
+        self.assertEqual(updated["id"], face["id"])
+        self.assertEqual(updated["fill_color"], "#BFDBFE")
+        self.assertEqual(updated["vertices"], face["vertices"])
+        self.assertEqual(missing.status_code, 200)
+        self.assertIn("ACX", missing.json()["message"]["content"])
+        self.assertFalse(any(missing.json()["canvas"].values()))
+
+        stored = manager.get_state(conversation_id)["canvas_objects"]
+        self.assertEqual(set(stored), {cube["id"], face["id"]})
+        self.assertEqual(stored[cube["id"]]["style"], cube["style"])
+        self.assertEqual(stored[cube["id"]]["vertices"], cube["vertices"])
+
     def test_plane_normal_and_parametric_line(self):
         plane = draw_plane({"coefficients": [2, -1, 3, -6]})
         origin = plane["coordinates"]["origin"]

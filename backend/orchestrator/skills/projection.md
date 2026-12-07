@@ -7,6 +7,9 @@
   Với hình chiếu lên đường AB, dùng `perpendicular_foot` với
   `depends_on=["P","A","B"]`. Thứ tự đầu vào là điểm cần chiếu rồi các
   điểm xác định đường hoặc mặt.
+- Phép chiếu lên đường thẳng AB cho phép H nằm ngoài đoạn AB. Nếu cần ghi
+  ràng buộc thuộc đường, dùng `point_on_line` cho H và AB. Với tam giác ABC
+  tù tại A, hình chiếu của C lên AB nằm trên phần kéo dài qua A.
 - Cung cấp tọa độ của điểm nguồn, dùng điểm hiện có, hoặc khai báo task
   nguồn trước. Tên điểm trong `constructions.*.depends_on` là tên điểm
   hình học. Mã task nguồn đặt trong `task.depends_on`. Để backend tính H.

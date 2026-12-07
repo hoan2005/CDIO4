@@ -5,7 +5,7 @@ point-based constraints and keeps user/fixed coordinates locked. It is not a rep
 for a CAD-grade symbolic solver; it reports underconstraint/unsupported constraints.
 """
 from __future__ import annotations
-from math import cos, sin, radians, sqrt
+from math import atan2, cos, pi, sin, radians, sqrt
 from typing import Any, Dict, Mapping, Sequence
 
 
@@ -46,7 +46,8 @@ class ScipyConstraintAdapter:
             return out
         supported = {"parallel_lines", "perpendicular_lines", "distance", "point_on_line", "midpoint",
                      "collinear", "coincident", "horizontal", "vertical", "equal_length", "angle",
-                     "perpendicular_line_plane", "angle_between_planes", "angle_line_plane", "parallelogram"}
+                     "perpendicular_line_plane", "angle_between_planes", "angle_line_plane", "parallelogram",
+                     "obtuse_angle"}
         unsupported = sorted({c.get("type", "unknown") for c in constraints if c.get("type") not in supported})
         if unsupported:
             return {"success": False, "status": "unsupported_constraints", "solver": self.name,
@@ -110,6 +111,20 @@ class ScipyConstraintAdapter:
                         r.append(float(np.linalg.norm(pts[1]-pts[0])-np.linalg.norm(pts[3]-pts[2])))
                     elif t == "horizontal": r.append(float(pts[1][1]-pts[0][1]))
                     elif t == "vertical": r.append(float(pts[1][0]-pts[0][0]))
+                    elif t == "obtuse_angle":
+                        u, v = pts[0] - pts[1], pts[2] - pts[1]
+                        length_u, length_v = np.linalg.norm(u), np.linalg.norm(v)
+                        if min(length_u, length_v) <= self.tolerance:
+                            r.append(1e3)
+                        else:
+                            u, v = u / length_u, v / length_v
+                            cosine = float(u @ v)
+                            angle = atan2(np.linalg.norm(v - cosine * u), cosine)
+                            # Leave room for the independent validator's tolerance
+                            # at both the right-angle and straight-angle boundaries.
+                            margin = 1e-4
+                            target = min(pi - margin, max(pi / 2 + margin, angle))
+                            r.append(angle - target)
                     elif t == "angle":
                         u, v = pts[1]-pts[0], pts[3]-pts[2]
                         den = float(np.linalg.norm(u)*np.linalg.norm(v))
