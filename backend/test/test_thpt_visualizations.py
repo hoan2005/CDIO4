@@ -71,7 +71,7 @@ class GeometryAndStatisticsTests(unittest.TestCase):
 
         with (
             patch.object(xuly_chatbot.llm_client, "generate_json") as generate_plan,
-            patch.object(xuly_chatbot, "_generate_text") as explain,
+            patch.object(xuly_chatbot, "_generate_final_answer") as explain,
             patch("builtins.print"),
             TestClient(app) as client,
         ):
@@ -166,9 +166,9 @@ class GeometryAndStatisticsTests(unittest.TestCase):
         question = "Vẽ tiếp tuyến, tô miền diện tích, vẽ mặt phẳng, hình trụ và biểu đồ ghép nhóm."
         conversation_id = str(uuid4())
         self.addCleanup(xuly_chatbot.state_manager.delete_conversation, conversation_id)
-        with patch.object(xuly_chatbot.llm_client, "generate_json", return_value=plan), patch.object(
-            xuly_chatbot, "_generate_text", return_value="Đã vẽ theo yêu cầu."
-        ), patch("builtins.print"), TestClient(app) as client:
+        with patch.object(xuly_chatbot.llm_client, "generate_json", side_effect=[
+            {"skills": []}, plan, {"content": "Đã vẽ theo yêu cầu.", "checks": []},
+        ]), patch.object(xuly_chatbot, "review_answer", return_value=[]), patch("builtins.print"), TestClient(app) as client:
             response = client.post("/chat", json={"message": question, "conversation_id": conversation_id})
         self.assertEqual(response.status_code, 200)
         body = response.json()

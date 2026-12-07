@@ -23,19 +23,20 @@ from copy import deepcopy
 from math import isfinite
 from typing import Any, Dict, List, Optional
 
-from dotenv import load_dotenv
 from fastapi import HTTPException, status
 
 from orchestrator.llm_client import (
     FALLBACK_ATTEMPTS, PRIMARY_ATTEMPTS, LLMClient, LLMClientError, repair_attempt_budget,
 )
 from orchestrator.orchestrator import PlanValidationError, create_plan
+from orchestrator.response_strategy import ResponseMode
 from state.state_manager import StateManager
 from math_engine.answer_validation import (
     answer_claim_key, answer_validation_report, claim_matches_answer, validate_claims,
 )
 
 from .execution_controller import ExecutionController
+from .answer_review import review_answer
 
 # Các file này import nhau theo kiểu top-level (constraint_dispatcher, coordinate_repair),
 # nên nếu chúng nằm trong package khác hãy sửa đường dẫn import cho khớp dự án.
@@ -56,12 +57,13 @@ from geometry_validator.sketch_measurements import check_sketch_measurements
 
 from .final_answer_prompt import (
         ANSWER_VALIDATION_INSTRUCTIONS,
+        CONCISE_ANSWER_SYSTEM_PROMPT,
         FINAL_ANSWER_SYSTEM_PROMPT,
         GROQ_FINAL_ANSWER_SYSTEM_PROMPT,
+        RESPONSE_STRATEGY_INSTRUCTIONS,
         build_final_answer_user_prompt,
     )
 
-load_dotenv()
 logger = logging.getLogger(__name__)
 
 # Các operation làm thay đổi canvas. Plan không có operation nào trong tập này
@@ -810,6 +812,7 @@ def _validate_geometry_tasks(
     task_data: List[dict] = []
     all_constraints: List[dict] = []
     constraint_owners: List[tuple[str, dict]] = []
+    construction_objects = dict(state.get("canvas_objects") or {})
 
     # Pass 1: validate schemas and collect every explicit coordinate/control/constraint.
     for task in ordered_tasks:
@@ -822,6 +825,8 @@ def _validate_geometry_tasks(
         raw_constructions = task_input.get("constructions") or {}
         raw_control = task_input.get("coordinate_control") or {}
         task_id = task.get("id", "unknown")
+        if task.get("operation") == "draw_plane":
+            construction_objects[f"task:{task_id}"] = {**task_input, "kind": "plane", "id": task_id}
         if not isinstance(raw_coords, dict):
             return {"ok": False, "task_id": task_id,
                     "message": f"Task {task_id}: 'coordinates' phải là dict.", "reports": reports}
@@ -835,6 +840,10 @@ def _validate_geometry_tasks(
             return {"ok": False, "task_id": task_id,
                     "message": f"Task {task_id}: 'coordinate_control' phải là dict.", "reports": reports}
 
+        plane_metadata = {}
+        if task.get("operation") == "draw_plane":
+            plane_metadata = {key: raw_coords[key] for key in ("origin", "normal") if key in raw_coords}
+            raw_coords = {key: point for key, point in raw_coords.items() if key not in plane_metadata}
         normalized_coords: Dict[str, List[float]] = {}
         for name, values in raw_coords.items():
             point_name = _normalize_point_name(name)
@@ -922,7 +931,7 @@ def _validate_geometry_tasks(
             "task": task, "input": task_input, "coords": normalized_coords,
             "constraints": raw_constraints, "constructions": raw_constructions,
             "control_original": raw_control, "control_normalized": normalized_control,
-            "computed": set(), "is_update": is_update,
+            "computed": set(), "is_update": is_update, "plane_metadata": plane_metadata,
         })
         for constraint in raw_constraints:
             all_constraints.append(constraint)
@@ -1011,7 +1020,7 @@ def _validate_geometry_tasks(
             "constructions": constructions,
             # Cho phép ConstructionSolver đổi tên đường/object (AB, CD, d)
             # thành tên các điểm đầu mút dựa trên metadata Canvas.
-            "canvas_objects": state.get("canvas_objects") or {},
+            "canvas_objects": construction_objects,
         })
         if not construction_result.get("success"):
             details = list(construction_result.get("errors") or [])
@@ -1028,6 +1037,7 @@ def _validate_geometry_tasks(
                 for phrase in (
                     "thiếu/chờ điểm",
                     "cần điểm tham chiếu",
+                    "cần mặt phẳng tham chiếu",
                     "cần params.plane_normal",
                     "chưa được đăng ký",
                 )
@@ -1061,7 +1071,7 @@ def _validate_geometry_tasks(
         constructed = construction_solver.solve({
             "coordinates": {name: point for name, point in points.items() if name not in computed_specs},
             "constructions": computed_specs,
-            "canvas_objects": state.get("canvas_objects") or {},
+            "canvas_objects": construction_objects,
         })
         if not constructed["success"]:
             details = "; ".join(constructed["errors"] or ["Không tính được các điểm phụ thuộc."])
@@ -1197,7 +1207,8 @@ def _validate_geometry_tasks(
         find_names({k: v for k, v in task_input.items() if k not in {
             "coordinate_control", "constraints", "constructions", "measurement_labels"}})
         task_input["coordinates"] = {
-            name: list(final_coords[name]) for name in names if name in final_coords
+            **item["plane_metadata"],
+            **{name: list(final_coords[name]) for name in names if name in final_coords},
         }
         # Keep each task's own constraints; all of them were validated together.
         task_input["constraints"] = item["constraints"]
@@ -1319,15 +1330,6 @@ def _build_success_message(plan: dict, reports: List[dict], exec_result: dict) -
 _FENCE_RE = re.compile(r"^```(?:markdown|md|latex|tex)?\s*\n(.*)\n```\s*$", re.DOTALL | re.IGNORECASE)
 
 
-def _generate_text(system_prompt: str, user_prompt: str,
-                   temperature: float = ANSWER_TEMPERATURE, *, stage: str = "math") -> str:
-    text = llm_client.generate_text(
-        system_prompt, user_prompt, temperature, stage=stage,
-        groq_system_prompt=GROQ_FINAL_ANSWER_SYSTEM_PROMPT,
-    )
-    return _strip_answer_fence(text)
-
-
 def _strip_answer_fence(text: str) -> str:
     text = text.strip()
     fenced = _FENCE_RE.match(text)
@@ -1340,17 +1342,29 @@ _ANSWER_RETRY_MESSAGE = (
 )
 
 
-def _generate_final_answer(prompt: str, needs_symbolic_compute: bool, *,
-                           stage: str = "math") -> tuple[str, dict]:
-    if not needs_symbolic_compute:
-        return (
-            _generate_text(FINAL_ANSWER_SYSTEM_PROMPT, prompt, stage=stage),
-            answer_validation_report("not_required"),
-        )
+def _validate_answer_output(result: dict) -> dict:
+    content = result.get("content")
+    if not isinstance(content, str) or not _strip_answer_fence(content):
+        raise ValueError("Cần lời giải Markdown đầy đủ trong trường content.")
+    if "checks" in result and not isinstance(result["checks"], list):
+        raise ValueError("Checks phải là danh sách.")
+    return result
 
+
+def _generate_final_answer(prompt: str, needs_symbolic_compute: bool, *,
+                           stage: str = "math", review: bool = False,
+                           response_mode: ResponseMode = "auto") -> tuple[str, dict]:
+    instructions = RESPONSE_STRATEGY_INSTRUCTIONS + ANSWER_VALIDATION_INSTRUCTIONS
+    system_prompt = FINAL_ANSWER_SYSTEM_PROMPT
+    groq_system_prompt = GROQ_FINAL_ANSWER_SYSTEM_PROMPT
+    if response_mode == "concise":
+        system_prompt = groq_system_prompt = CONCISE_ANSWER_SYSTEM_PROMPT
     feedback = []
     checks = []
+    review_results = []
     rejected_claims = {}
+    rejected_answers = {}
+    unresolved_review = {}
     for attempt in range(1, MAX_ANSWER_ATTEMPTS + 1):
         user_prompt = prompt
         if feedback:
@@ -1360,12 +1374,15 @@ def _generate_final_answer(prompt: str, needs_symbolic_compute: bool, *,
             )
         try:
             result = llm_client.generate_json(
-                FINAL_ANSWER_SYSTEM_PROMPT + ANSWER_VALIDATION_INSTRUCTIONS,
-                user_prompt,
-                ANSWER_TEMPERATURE,
-                stage=stage,
-                groq_system_prompt=GROQ_FINAL_ANSWER_SYSTEM_PROMPT + ANSWER_VALIDATION_INSTRUCTIONS,
+                system_prompt + instructions,
+                user_prompt, ANSWER_TEMPERATURE, stage=stage,
+                groq_system_prompt=groq_system_prompt + instructions,
+                validate=_validate_answer_output,
             )
+            _validate_answer_output(result)
+        except ValueError:
+            logger.info("Các model chưa trả được lời giải theo định dạng yêu cầu.", exc_info=True)
+            break
         except LLMClientError:
             if not feedback:
                 raise
@@ -1374,15 +1391,7 @@ def _generate_final_answer(prompt: str, needs_symbolic_compute: bool, *,
 
         content = result.get("content")
         requested_checks = result.get("checks")
-        log_prefix = f"[Kiểm định lời giải | {stage} | Lần {attempt}/{MAX_ANSWER_ATTEMPTS}]"
-        print(
-            f"{log_prefix} Các mục LLM đề xuất\n{json.dumps(requested_checks, ensure_ascii=False, indent=2)}",
-            flush=True,
-        )
         checks = []
-        if not isinstance(content, str) or not _strip_answer_fence(content):
-            feedback = [{"reason": "Cần lời giải Markdown đầy đủ trong trường content."}]
-            continue
         content = _strip_answer_fence(content)
         checks = validate_claims(content, requested_checks)
         checked_claims = {
@@ -1397,28 +1406,54 @@ def _generate_final_answer(prompt: str, needs_symbolic_compute: bool, *,
                 checks.append(rejected)
             elif checks[index]["status"] == "unchecked":
                 checks[index] = rejected
-        print(
-            f"{log_prefix} Kết quả backend\n{json.dumps(checks, ensure_ascii=False, indent=2)}",
-            flush=True,
-        )
         feedback = [check for check in checks if check["status"] == "failed"]
         rejected_claims.update(
             (answer_claim_key(check["claim"], check["type"]), check)
             for check in feedback if check["claim"]
         )
-        if not feedback:
-            all_verified = bool(checks) and all(check["status"] == "verified" for check in checks)
+        if feedback:
+            continue
+
+        if review:
+            review_results = rejected_answers.get(content) or review_answer(llm_client, prompt, content)
+            for item in review_results:
+                criterion = item["criterion"]
+                if item["status"] == "failed":
+                    unresolved_review[criterion] = item
+                elif item["status"] in {"passed", "not_applicable"}:
+                    unresolved_review.pop(criterion, None)
+            if unresolved_review:
+                feedback = list(unresolved_review.values())
+                rejected_answers[content] = review_results
+                continue
+
+        all_verified = bool(checks) and all(check["status"] == "verified" for check in checks)
+        if any(item["status"] == "unchecked" for item in review_results):
+            validation_status = "partial"
+        elif needs_symbolic_compute or checks or result.get("_plain_answer"):
             validation_status = "verified" if all_verified else "partial"
-            return content, answer_validation_report(validation_status, attempt, checks)
+        elif any(item["status"] == "passed" for item in review_results):
+            validation_status = "reviewed"
+        else:
+            validation_status = "not_required"
+        report = answer_validation_report(validation_status, attempt if review or needs_symbolic_compute else 0, checks)
+        if review_results:
+            report["review"] = review_results
+        return content, report
 
     report = answer_validation_report("failed", attempt, checks)
     # Chỉ trả số liệu của lần cuối. Mệnh đề bị bác bỏ chỉ dùng để yêu cầu sửa.
     report["checks"] = []
+    if unresolved_review:
+        report["review"] = [
+            {"criterion": criterion, "status": "failed", "reason": "Lời giải chưa đạt tiêu chí này."}
+            for criterion in unresolved_review
+        ]
     return _ANSWER_RETRY_MESSAGE, report
 
 
 def _keep_draw_tasks(plan: Dict[str, Any]) -> Dict[str, Any]:
-    """Chỉ giữ task vẽ để thực thi; phần giải thích do LLM cuối đảm nhận."""
+    """Lấy các task thực thi trên canvas từ kế hoạch đầy đủ."""
     kept = [t for t in plan["tasks"] if t.get("operation") in DRAW_OPERATIONS]
     ids = {t["id"] for t in kept}
     tasks = []
@@ -1437,6 +1472,16 @@ def _math_context(plan: Dict[str, Any]) -> list[dict]:
     ]
 
 
+def _answer_questions(plan: Dict[str, Any]) -> list[str]:
+    return [
+        question
+        for task in plan.get("tasks", [])
+        if task.get("operation") == "answer"
+        and isinstance(question := (task.get("input") or {}).get("question"), str)
+        and question.strip()
+    ]
+
+
 def _verified_local_answer(plan: Dict[str, Any]) -> tuple[str, dict] | None:
     draft = plan.get("_local_answer")
     if draft is None:
@@ -1448,10 +1493,34 @@ def _verified_local_answer(plan: Dict[str, Any]) -> tuple[str, dict] | None:
     return None
 
 
+_CANVAS_ANSWER_FIELDS = {
+    "id", "kind", "label", "dimension", "vertices", "vertex_names", "point_names",
+    "base_order", "apex_name", "extent", "position", "coordinates", "edges", "faces",
+    "center_name", "center", "radius", "height", "right_angle", "angle_degrees",
+    "drawing_mode", "sketch_measurements", "measurement_labels", "axis_labels", "x_label", "y_label",
+    "expression", "other_expression", "x_range", "markers", "guides", "coefficients", "bars",
+    "style", "fill_color",
+}
+
+
+def _canvas_answer_objects(state: dict) -> list[dict]:
+    return [
+        {
+            **{key: value for key, value in obj.items() if key in _CANVAS_ANSWER_FIELDS},
+            **({"points": obj["points"]} if "points" in obj and obj.get("kind") in {
+                "line", "segment", "angle", "equal_segments", "polygon",
+            } else {}),
+        }
+        for obj in (state.get("canvas_objects") or {}).values()
+        if isinstance(obj, dict)
+    ]
+
+
 def _answer_math_only(question: str, conversation_id: str, state: Dict[str, Any],
-                      plan: Dict[str, Any]) -> Dict[str, Any]:
+                      plan: Dict[str, Any], response_mode: ResponseMode) -> Dict[str, Any]:
     """Sinh và kiểm định lời giải cho câu hỏi không cần vẽ."""
-    if local := _verified_local_answer(plan):
+    local = _verified_local_answer(plan)
+    if local and response_mode == "auto":
         answer, report = local
         geometry_checks = plan["_local_answer"].get("geometry_checks", [])
         validation = [{
@@ -1465,10 +1534,18 @@ def _answer_math_only(question: str, conversation_id: str, state: Dict[str, Any]
         question=question,
         summary=state.get("summary", ""),
         recent_turns=state.get("recent_turns", []),
+        points=_collect_state_points(state),
+        objects=_canvas_answer_objects(state),
         math_context=_math_context(plan),
+        answer_questions=_answer_questions(plan),
+        response_mode=response_mode,
+        needs_symbolic_compute=plan.get("needs_symbolic_compute", False),
+        reference_solution=local[0] if local else None,
     )
     try:
-        answer, report = _generate_final_answer(prompt, plan.get("needs_symbolic_compute", False))
+        answer, report = _generate_final_answer(
+            prompt, plan.get("needs_symbolic_compute", False), review=True, response_mode=response_mode,
+        )
     except LLMClientError as exc:
         if exc.rate_limited:
             raise HTTPException(429, "Các model AI đang chạm hạn mức. Hãy thử lại sau.") from exc
@@ -1488,56 +1565,53 @@ def _explain_after_drawing(
     exec_result: Dict[str, Any],
     plan: Dict[str, Any],
     reports: List[dict],
+    response_mode: ResponseMode,
 ) -> tuple[str, dict | None]:
     """Sau khi vẽ: gửi câu hỏi + tọa độ mới (không gửi constraint) để LLM giải thích."""
     if confirmation := plan.get("_canvas_confirmation"):
         return confirmation, None
-    if local := _verified_local_answer(plan):
+    local = _verified_local_answer(plan)
+    if local and response_mode == "auto":
         return local
     state = state_manager.get_state(conversation_id)
 
-    # Tọa độ đang có trên canvas; điểm của task vừa chạy (đã kiểm tra/sửa) ghi đè.
-    points = _collect_state_points(state)
     operations = []
-    for task in ordered_tasks:
+    for task, result in zip(ordered_tasks, exec_result.get("results", [])):
         task_input = task.get("input") or {}
-        coords = task_input.get("coordinates")
-        if isinstance(coords, dict):
-            points.update(coords)
         operations.append({
             "operation": task.get("operation"),
             "vertices": task_input.get("vertices"),
             "base_order": task_input.get("base_order"),
+            "removed_ids": result.get("removed_ids", []),
+            "object_ids": [
+                obj["id"] for obj in result.get("result", [])
+                if isinstance(obj, dict) and "id" in obj
+            ] if isinstance(result.get("result"), list) else [],
         })
-    points = {
-        name: [round(float(v), 4) for v in values]
-        for name, values in points.items()
-        if isinstance(values, (list, tuple))
-    }
-
-    objects = []
-    for item in exec_result.get("results", []):
-        if item.get("status") == "success" and isinstance(item.get("result"), list):
-            for obj in item["result"]:
-                if isinstance(obj, dict):
-                    fields = ("id", "kind", "label", "dimension", "expression", "other_expression",
-                              "x_range", "markers", "guides", "coefficients", "center", "radius", "height",
-                              "y_label", "bars", "right_angle", "angle_degrees")
-                    objects.append({key: obj[key] for key in fields if key in obj})
 
     prompt = build_final_answer_user_prompt(
         mode="after_drawing",
         question=question,
         summary=state.get("summary", ""),
         recent_turns=state.get("recent_turns", []),
-        points=points,
+        points=_collect_state_points(state),
         operations=operations,
-        objects=objects,
+        objects=_canvas_answer_objects(state),
         notes=[n for n in plan.get("notes", []) if isinstance(n, str)],
         math_context=_math_context(plan),
+        answer_questions=_answer_questions(plan),
+        response_mode=response_mode,
+        needs_symbolic_compute=plan.get("needs_symbolic_compute", False),
+        reference_solution=local[0] if local else None,
     )
     try:
-        return _generate_final_answer(prompt, plan.get("needs_symbolic_compute", False), stage="explain")
+        content, report = _generate_final_answer(
+            prompt, plan.get("needs_symbolic_compute", False), stage="explain", review=True,
+            response_mode=response_mode,
+        )
+        if report["status"] == "failed":
+            content = "Mình đã vẽ xong hình. Backend chưa xác nhận được công thức hoặc lời giải."
+        return content, report
     except LLMClientError:
         logger.exception("Lỗi LLM khi giải thích sau khi vẽ")
         return (
@@ -1552,7 +1626,8 @@ def _explain_after_drawing(
 # HÀM CHÍNH
 # ======================================================
 
-def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSATION_ID):
+def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSATION_ID, *,
+                  response_mode: ResponseMode = "auto"):
     conversation_id = conversation_id or DEFAULT_CONVERSATION_ID
 
     # 1. State hiện tại
@@ -1601,7 +1676,7 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
 
     # 2c. Không có task vẽ: xử lý lời giải trực tiếp.
     if not any(t.get("operation") in DRAW_OPERATIONS for t in tasks):
-        return _answer_math_only(current_question, conversation_id, state, plan)
+        return _answer_math_only(current_question, conversation_id, state, plan, response_mode)
 
     # Có task vẽ: chỉ thực thi task vẽ, phần giải thích do LLM cuối đảm nhận.
     draw_plan = _keep_draw_tasks(plan)
@@ -1660,7 +1735,7 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
     if exec_result.get("success"):
         content, answer_report = _explain_after_drawing(
             current_question, conversation_id, ordered_tasks,
-            exec_result, plan, validation["reports"],
+            exec_result, plan, validation["reports"], response_mode,
         )
     else:
         errs = [e.get("error", str(e)) if isinstance(e, dict) else str(e)

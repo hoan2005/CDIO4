@@ -59,11 +59,19 @@ ALLOWED_PROBLEM_TYPES = {
 }
 CANVAS_OPERATIONS = ALLOWED_OPERATIONS - {"answer", "clarify"}
 ANSWER_REQUEST_PATTERN = re.compile(
-    r"\b(?:tính|giải|chứng minh|tìm|xác định|rút gọn|tính toán|"
+    r"\b(?:tính|giải|giải thích|chứng minh|tìm|xác định|rút gọn|tính toán|"
+    r"nêu (?:công thức|quan hệ|định nghĩa)|"
     r"bao nhiêu|giá trị|answer|solve|calculate|compute|prove|find)\b",
     re.IGNORECASE,
 )
 COMPUTE_REQUEST_PATTERN = re.compile(r"\b(?:tính(?!\s+chất\b)|rút gọn|calculate|compute)\b", re.IGNORECASE)
+_CHOICE_MARKER = re.compile(r"(?<![\w])([A-D])[.)](?=\s|[\w$\\]|$)")
+_QUIZ_CUE = re.compile(r"\b(?:câu\s+\d+|trắc nghiệm|chọn đáp án|(?:phát biểu|khẳng định|công thức) nào)\b", re.I)
+_CANVAS_REQUEST = re.compile(
+    r"(?:^\s*|[.!?:;]\s*|\b(?:hãy|vui lòng|rồi|và|đồng thời)\s+)"
+    r"(?:vẽ|dựng|phác họa|minh họa|trực quan hóa|lập\s+biểu đồ|"
+    r"biểu diễn[^.\n]*\bbiểu đồ|draw|plot)\b", re.I | re.M,
+)
 
 
 class PlanValidationError(ValueError):
@@ -240,6 +248,27 @@ def ensure_answer_task(plan: Dict[str, Any], user_message: str) -> Dict[str, Any
     })
     updated["tasks"] = updated_tasks
     return updated
+
+
+def _is_answer_only_quiz(question: str) -> bool:
+    return bool(_QUIZ_CUE.search(question) and len(set(_CHOICE_MARKER.findall(question))) >= 3
+                and not _CANVAS_REQUEST.search(question))
+
+
+def _keep_quiz_as_answer(plan: dict, question: str) -> dict:
+    """Use the complete quiz as the answer input when the user did not request a drawing."""
+    if plan.get("ambiguous") or not _is_answer_only_quiz(question):
+        return plan
+    return {
+        **plan,
+        "needs_visual": False,
+        "visual_dimension": None,
+        "needs_symbolic_compute": bool(plan.get("needs_symbolic_compute") or COMPUTE_REQUEST_PATTERN.search(question)),
+        "needs_object_reference": False,
+        "target_ref": None,
+        "tasks": [{"id": "answer_quiz", "operation": "answer", "domain": "other", "input": {"question": question}}],
+        "notes": [],
+    }
 
 
 _CUBE_VERTICES = ("A", "B", "C", "D", "A'", "B'", "C'", "D'")
@@ -819,10 +848,6 @@ class Orchestrator:
             normalized["_canvas_confirmation"] = face_plan["_canvas_confirmation"]
             return normalized
         state_points = set((state.get("geometry_model") or {}).get("points") or {})
-        if volume_plan := plan_square_pyramid_volume(user_message, state, state_points):
-            normalized = validate_plan(volume_plan, point_names=state_points)
-            normalized["_local_answer"] = volume_plan["_local_answer"]
-            return normalized
         sample_fields = {"function": {"points", "segments"}, "area_between": {"bands"}}
         canvas_objects = {
             object_id: {
@@ -839,13 +864,24 @@ class Orchestrator:
             geometry_model=state.get("geometry_model", {}),
         )
 
+        if volume_plan := plan_square_pyramid_volume(user_message, state, state_points):
+            normalized = validate_plan(volume_plan, point_names=state_points)
+            normalized["_local_answer"] = volume_plan["_local_answer"]
+            return normalized
+
         simple_cube = _SIMPLE_CUBE_REQUEST.fullmatch(user_message.strip())
+
+        def validate_selection(data):
+            validate_skill_selection(data)
+            return data
+
         try:
             selection = self.llm_client.generate_json(
                 system_prompt=CLASSIFIER_PROMPT,
                 user_prompt=prompt,
                 temperature=0,
                 stage="classify",
+                validate=validate_selection,
             )
             selected = validate_skill_selection(selection)
         except (LLMClientError, ValueError):
@@ -855,13 +891,16 @@ class Orchestrator:
             selected = ["cube"]
 
         def prepare(raw_plan):
+            if isinstance(raw_plan, dict):
+                raw_plan = _keep_quiz_as_answer(ensure_answer_task(raw_plan, user_message), user_message)
             normalized = validate_plan(
-                ensure_answer_task(raw_plan, user_message) if isinstance(raw_plan, dict) else raw_plan,
+                raw_plan,
                 user_message=user_message,
                 point_names=state_points,
                 canvas_objects=canvas_objects,
             )
-            if CALCULATION_SKILLS.intersection(selected) and normalized["needs_symbolic_compute"]:
+            if (CALCULATION_SKILLS.intersection(selected) and normalized["needs_symbolic_compute"]
+                    and not _is_answer_only_quiz(user_message)):
                 for task in normalized["tasks"]:
                     if task["operation"] == "answer" and "math_context" not in task["input"]:
                         raise PlanValidationError(
@@ -891,12 +930,13 @@ class Orchestrator:
                 temperature=0.2,
                 validate=validate_proposal,
             )
-            return normalized_plan if normalized_plan is not None else prepare(raw_plan)
+            plan = normalized_plan if normalized_plan is not None else prepare(raw_plan)
         except PlanValidationError:
             if not simple_cube:
                 raise
             # This command contains enough information for the standard cube template.
-            return prepare({"tasks": [{"domain": "geometry", "operation": "draw_cube"}]})
+            plan = prepare({"tasks": [{"domain": "geometry", "operation": "draw_cube"}]})
+        return plan
 
 
 def create_plan(

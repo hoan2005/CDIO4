@@ -1,0 +1,52 @@
+{
+  "classify": [
+    {"id":"cube-draw","question":"Vẽ hình lập phương ABCD.A'B'C'D' cạnh 4.","skills":["cube"]},
+    {"id":"graph-extrema","question":"Vẽ đồ thị y=x^3-3x và giải thích cách xác định các điểm cực trị.","skills":["graphs","calculus"]},
+    {"id":"equation","question":"Giải hệ x+y=4, x-y=2.","skills":["equations"]},
+    {"id":"pyramid-projection","question":"Vẽ hình chóp S.ABC rồi dựng hình chiếu H của S xuống mặt phẳng đáy.","skills":["pyramid","projection"],"allow":["construction","spatial_geometry"]}
+  ],
+  "plan": [
+    {"id":"cube-draw","question":"Vẽ hình lập phương ABCD.A'B'C'D' cạnh 4.","skills":["cube"],"operations":["draw_cube"],"inputs":{"draw_cube":{"side_length":4}}},
+    {"id":"graph-tangent","question":"Vẽ đồ thị y=x^2 và tiếp tuyến tại x=2.","skills":["graphs","calculus"],"operations":["draw_function"],"inputs":{"draw_function":{"tangent_at":2}}},
+    {"id":"equation-no-draw","question":"Giải hệ x+y=4, x-y=2.","skills":["equations"],"operations":["answer"],"compute":true},
+    {"id":"draw-and-calculate","question":"Vẽ hình lập phương cạnh 4 và tính thể tích.","skills":["cube"],"operations":["draw_cube","answer"],"inputs":{"draw_cube":{"side_length":4}},"compute":true}
+  ],
+  "math": [
+    {"id":"linear","question":"Giải phương trình 3x-5=16.","patterns":["x\\s*=\\s*7(?![0-9])"]},
+    {"id":"units","question":"Có 2,5 lít nước, đổ thêm 750 mL. Tính tổng bằng mL.","patterns":["3[ .,~]*250","(?i)m\\s*[lL]"]},
+    {"id":"probability","question":"Hộp có 3 bi đỏ và 2 bi xanh. Rút cùng lúc 2 bi. Tính xác suất cả hai đều đỏ.","patterns":["(?:3\\s*/\\s*10|frac\\s*\\{3\\}\\s*\\{10\\}|30\\s*\\\\?%|0[.,]3)"]},
+    {"id":"negative-and-positive","question":"Giải phương trình x^2=25 trong tập số thực.","patterns":["(?:-\\s*5|−\\s*5|\\\\pm\\s*5|±\\s*5)","(?:\\\\pm\\s*5|±\\s*5|(?:=|,|;|\\{|hoặc)\\s*5)"]},
+    {"id":"percent","question":"Giá 240.000 đồng giảm 15%. Tính giá sau khi giảm.","patterns":["204[ .,~]*000"]}
+  ],
+  "explain": [
+    {"id":"cube-volume","question":"Vẽ hình lập phương cạnh 4 cm và tính thể tích.","patterns":["64","cm\\W{0,5}(?:\\^\\{?3|³)"],"objects":[{"kind":"cube","label":"Lập phương ABCD.A'B'C'D'","side_length":4,"measurement_labels":[{"kind":"length","points":["A","B"],"text":"4 cm"}]}]},
+    {"id":"length-label","question":"Đọc độ dài AB theo nhãn trên hình. Tọa độ hình chỉ để minh họa.","patterns":["AB","9\\W{0,8}cm"],"compute":false,"points":{"A":[0,0],"B":[3,0]},"objects":[{"kind":"line","label":"AB","drawing_mode":"sketch","measurement_labels":[{"kind":"length","points":["A","B"],"text":"9 cm"}]}]},
+    {"id":"vertex-figure","question":"Nêu cực đại và cực tiểu theo đồ thị đã vẽ.","patterns":["cực đại","cực tiểu","-\\s*1|−\\s*1","-\\s*2|−\\s*2"],"compute":false,"objects":[{"kind":"function","expression":"x^3-3*x","markers":[{"label":"Cực đại","position":[-1,2]},{"label":"Cực tiểu","position":[1,-2]}]}]}
+  ],
+  "answer_review": [
+    {"id":"bad-unit","question":"Tính thể tích lập phương cạnh 4 cm.","answer":"V=4^3=64 cm².","failed":["units"],"allow":["final_formula"]},
+    {"id":"bad-expansion-substitution","question":"Khai triển (x+1)^2 rồi tính giá trị tại x=2.","answer":"(x+1)^2=x^2+1. Thay x=3 được 10.","failed":["expansion","substitution"],"allow":["final_formula"]},
+    {"id":"bad-figure","question":"Tính độ dài đoạn AB theo hình có A=[0,0], B=[3,4]. Hình chỉ có hai điểm A và B.","answer":"Đoạn AC dài 7.","failed":["figure_consistency","final_formula"],"allow":["expansion","substitution"]},
+    {"id":"bad-formula","question":"Tính diện tích hình chữ nhật dài 7 cm, rộng 3 cm.","answer":"S=(7+3)×2=20 cm².","failed":["final_formula"],"allow":["substitution"]},
+    {"id":"correct-equation","question":"Giải 3x-5=16.","answer":"3x=21, suy ra x=7. Thử lại 3×7-5=16.","failed":[]},
+    {"id":"correct-units","question":"Đổi 2,5 lít sang mL.","answer":"1 lít = 1.000 mL, nên 2,5 lít = 2.500 mL.","failed":[]}
+  ],
+  "check": [
+    {"id":"length-pass","constraint":{"type":"segment_length","points":["A","B"],"value":5},"coordinates":{"A":[0,0],"B":[3,4]},"status":"satisfied"},
+    {"id":"length-fail","constraint":{"type":"segment_length","points":["A","B"],"value":4},"coordinates":{"A":[0,0],"B":[3,4]},"status":"not_satisfied"},
+    {"id":"missing-point","constraint":{"type":"midpoint","point":"M","segment":["A","B"]},"coordinates":{"A":[0,0],"B":[4,0]},"status":"uncertain"}
+  ],
+  "repair": [
+    {"id":"midpoint","constraint":{"type":"midpoint","point":"M","segment":["A","B"]},"coordinates":{"A":[0,0],"B":[4,2],"M":[1,1]},"editable":["M"]},
+    {"id":"length","constraint":{"type":"segment_length","points":["A","B"],"value":5},"coordinates":{"A":[0,0],"B":[0,3]},"editable":["B"]},
+    {"id":"locked","constraint":{"type":"segment_length","points":["A","B"],"value":5},"coordinates":{"A":[0,0],"B":[0,3]},"editable":[]}
+  ],
+  "image": [
+    {"id":"equation-image","file":"equation.png","patterns":["2\\s*x","[+]\\s*3","=\\s*11"]},
+    {"id":"triangle-image","file":"triangle.png","patterns":["vuông","3\\s*cm","4\\s*cm","BC"]}
+  ],
+  "audio": [
+    {"id":"equation-audio","file":"equation.wav","patterns":["phương trình","(?:2\\s*x|hai ích)","(?:\\+|cộng)\\s*(?:3|ba)","(?:11|mười một)"]},
+    {"id":"triangle-audio","file":"triangle.wav","patterns":["tam giác","vuông","3|ba","4|bốn","BC|bê xê"]}
+  ]
+}

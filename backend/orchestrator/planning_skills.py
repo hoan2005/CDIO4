@@ -68,6 +68,9 @@ và dữ liệu hội thoại, rồi chỉ trả một JSON theo mẫu sau:
   không đưa kết luận cần chứng minh vào givens. Tọa độ chọn để vẽ và quan hệ
   dùng để dựng hình chỉ là dữ liệu minh họa. Không biến một yêu cầu nêu quan hệ
   thành bài chứng minh, và không thay chứng minh bằng một phép thử trên canvas.
+- Với đề trắc nghiệm, lập answer để chọn đáp án cho từng câu. Giữ số câu,
+  đại lượng được hỏi, các lựa chọn và dữ kiện bảng. Chỉ vẽ khi đề hoặc người
+  dùng yêu cầu hình/biểu đồ.
 - Với hàm số, dùng draw_function trên canvas 2D khi đề yêu cầu vẽ, minh họa,
   đọc kết quả từ đồ thị hoặc khảo sát đầy đủ có đồ thị. Chỉ lập answer nếu đề
   chỉ yêu cầu tính đạo hàm, tìm cực trị bằng tính toán, viết phương trình tiếp

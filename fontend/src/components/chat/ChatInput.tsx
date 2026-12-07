@@ -1,14 +1,22 @@
 import { useEffect, useRef, useState } from 'react'
 import { useAppStore } from '@/store/useAppStore'
+import type { ResponseMode } from '@/types'
 import AttachmentPreview from './AttachmentPreview'
 
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp']
 const RECORDING_TYPES = ['audio/webm;codecs=opus', 'audio/ogg;codecs=opus', 'audio/mp4']
 const MIB = 1024 * 1024
+const RESPONSE_OPTIONS: { value: ResponseMode; label: string }[] = [
+  { value: 'auto', label: 'Tự động' },
+  { value: 'concise', label: 'Ngắn gọn' },
+  { value: 'standard', label: 'Tiêu chuẩn' },
+  { value: 'detailed', label: 'Chi tiết từng bước' },
+]
 
 export default function ChatInput() {
 
   const [text, setText] = useState('')
+  const [responseMode, setResponseMode] = useState<ResponseMode>('auto')
   const [image, setImage] = useState<File>()
   const [audio, setAudio] = useState<Blob>()
   const [mediaError, setMediaError] = useState('')
@@ -125,7 +133,7 @@ export default function ChatInput() {
 
     try {
 
-      await sendMessage(text.trim(), image || audio ? { image, audio } : undefined)
+      await sendMessage(text.trim(), image || audio ? { image, audio } : undefined, responseMode)
 
     } catch (error) {
 
@@ -169,10 +177,34 @@ export default function ChatInput() {
       <div
         style={{
           display: 'flex',
-          justifyContent: 'flex-end',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          flexWrap: 'wrap',
+          gap: '8px',
           marginBottom: '8px',
         }}
       >
+        <label style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#334155', fontSize: 12 }}>
+          Cách trả lời
+          <select
+            value={responseMode}
+            onChange={event => {
+              const option = RESPONSE_OPTIONS.find(item => item.value === event.currentTarget.value)
+              if (option) setResponseMode(option.value)
+            }}
+            disabled={isLoading}
+            style={{
+              padding: '6px 8px',
+              border: '1px solid #CBD5E1',
+              borderRadius: '8px',
+              background: '#FFFFFF',
+              font: 'inherit',
+              color: 'inherit',
+            }}
+          >
+            {RESPONSE_OPTIONS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
         <button
           type="button"
           onClick={() => void deleteConversation()}

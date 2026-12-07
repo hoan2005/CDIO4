@@ -49,7 +49,7 @@ Lưu ý:
 
 from __future__ import annotations
 
-from math import cos, isfinite, radians, sin, sqrt
+from math import cos, hypot, isfinite, radians, sin, sqrt
 from typing import Any, Callable, Dict, List, Mapping, Sequence, Tuple
 
 
@@ -191,6 +191,22 @@ class ConstructionSolver:
 
         return [dependency]
 
+    @staticmethod
+    def _named_plane(ref: str, canvas_objects: Mapping[str, Any] | Sequence[Any]) -> Mapping[str, Any]:
+        reference = ref.strip().strip("()").strip().casefold()
+        objects = canvas_objects.items() if isinstance(canvas_objects, Mapping) else enumerate(canvas_objects)
+        matches = [
+            obj for key, obj in objects
+            if isinstance(obj, Mapping) and obj.get("kind") == "plane"
+            and any(
+                isinstance(alias, str) and alias.strip().strip("()").strip().casefold() == reference
+                for alias in (key, obj.get("id"), obj.get("name"), obj.get("label"))
+            )
+        ]
+        if len(matches) != 1:
+            raise ConstructionError(f"Cần mặt phẳng tham chiếu {ref!r} xác định duy nhất.")
+        return matches[0]
+
     def solve(self, task_input: Mapping[str, Any]) -> Dict[str, Any]:
         """Giải constructions và phân biệt điểm người dùng nhập với điểm suy ra.
 
@@ -312,6 +328,22 @@ class ConstructionSolver:
                     del pending[name]
                     progressed = True
                     continue
+                if canonical_op_name == "plane_perpendicular_foot" and len(dependencies) in (1, 2):
+                    params = dict(params)
+                    params.pop("_resolved_plane", None)
+                    ref = params.get("plane") if len(dependencies) == 1 else params.get("plane", dependencies[1])
+                    if ref is not None:
+                        try:
+                            if not isinstance(ref, str) or not ref.strip():
+                                raise ConstructionError("Tên mặt phẳng tham chiếu phải là chuỗi không rỗng.")
+                            plane = self._named_plane(ref, raw_canvas_objects)
+                        except ConstructionError as exc:
+                            errors.append(f"Điểm {name!r} ({op_name}): {exc}")
+                            del pending[name]
+                            progressed = True
+                            continue
+                        params = {**params, "_resolved_plane": plane}
+                        dependencies = dependencies[:1]
                 # dependencies trong construction là tên điểm. Để tương thích dữ liệu
                 # cũ, nếu LLM đưa tên đường/object (AB, CD, d), mở rộng thành các
                 # điểm đầu mút dựa trên object Canvas hoặc quy ước tên AB.
@@ -456,8 +488,42 @@ class ConstructionSolver:
         return tuple(x + t * v for x, v in zip(a, ab))
 
     def _plane_perpendicular_foot(self, points: List[Point], params: Dict[str, Any]) -> Point:
+        if len(points) == 1 and len(points[0]) == 3 and "_resolved_plane" in params:
+            p, = points
+            plane = params["_resolved_plane"]
+            if plane.get("dimension", "3d") != "3d":
+                raise ConstructionError("Cần mặt phẳng tham chiếu trong không gian 3D.")
+            if "coefficients" in plane:
+                coefficients = plane["coefficients"]
+                if not isinstance(coefficients, (list, tuple)) or len(coefficients) != 4:
+                    raise ConstructionError("Phương trình mặt phẳng phải có 4 hệ số.")
+                normal = self._normalize_point(coefficients[:3], "pháp tuyến")
+                offset = coefficients[3]
+                if type(offset) not in (int, float) or not isfinite(offset):
+                    raise ConstructionError("Hệ số tự do phải là số hữu hạn.")
+                origin = None
+            else:
+                coords = plane.get("coordinates") or {}
+                if not isinstance(coords, Mapping):
+                    raise ConstructionError("Tọa độ của mặt phẳng phải là object.")
+                normal = self._normalize_point(plane.get("normal", coords.get("normal", [0, 0, 1])), "pháp tuyến")
+                origin = self._normalize_point(plane.get("origin", coords.get("origin", [0, 0, 0])), "điểm thuộc mặt phẳng")
+                if len(origin) != 3:
+                    raise ConstructionError("Điểm thuộc mặt phẳng phải có 3 chiều.")
+            scale = max(map(abs, normal))
+            if len(normal) != 3 or scale == 0:
+                raise ConstructionError("Pháp tuyến của mặt phẳng phải là vectơ 3D khác 0.")
+            scaled = [value / scale for value in normal]
+            length = hypot(*scaled)
+            unit = [value / length for value in scaled]
+            if origin is None:
+                distance = sum(value * direction for value, direction in zip(p, unit)) + (offset / scale) / length
+            else:
+                distance = sum((value - base) * direction for value, base, direction in zip(p, origin, unit))
+            return tuple(value - distance * direction for value, direction in zip(p, unit))
+
         if len(points) != 4 or self._same_dimension(points) != 3:
-            raise ConstructionError("plane_perpendicular_foot cần [P, A, B, C] trong 3D.")
+            raise ConstructionError("plane_perpendicular_foot cần [P, A, B, C] hoặc điểm P và mặt phẳng tham chiếu trong 3D.")
         p, a, b, c = points
         ab = tuple(b[i] - a[i] for i in range(3))
         ac = tuple(c[i] - a[i] for i in range(3))

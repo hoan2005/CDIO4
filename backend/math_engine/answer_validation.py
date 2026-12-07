@@ -34,6 +34,18 @@ _FORMULA_CHECKS = frozenset({
     "hypergeometric_probability", "binomial_probability", "pyramid_volume",
 })
 _INTEGER_EXPONENT = re.compile(r"\^\{\s*([+-]?\d+)\s*\}")
+_ALIGNED = re.compile(r"\\begin\{aligned\*?\}(.*?)\\end\{aligned\*?\}", re.DOTALL)
+_ALIGNMENT_ROW = re.compile(r"\\\\(?:\s*\[[^\]\n]*\])?")
+_MATH_SPACING = re.compile(r"\\(?:[,;:! ]|(?:q?quad|enspace|thinspace)\b)")
+_SUBSCRIPT = re.compile(
+    r"_\s*(?:\{\s*\\(?:text|mathrm|textnormal)\s*\{([^{}]+)\}\s*\}"
+    r"|\\(?:text|mathrm|textnormal)\s*\{([^{}]+)\}|\{\s*([^{}]+?)\s*\}|([\w]))"
+)
+_LENGTH_UNIT_SUFFIX = re.compile(
+    r"(?:\s*\\(?:text|mathrm|textrm)\s*\{\s*((?:mm|cm|dm|km|m)(?:\^[123]|[²³])?)\s*\}"
+    r"|((?:\s*(?:mm|cm|dm|km)|\s+m)(?:\^[123]|[²³])?))(?:\s*(\^[123]|[²³]))?$"
+)
+_NUMERIC_ARITHMETIC = re.compile(r"[\d .()+*/·^\-]+")
 _DERIVATIVE_NOTATION = re.compile(r"[a-z]'{1,2}\([a-z]\)")
 _DERIVATIVE_OPERATOR = re.compile(
     r"\\[dt]?frac\s*\{d\}\s*\{d[a-z]\}\s*(?:\\left)?\((?:[^\\]|\\(?:cdot|times|left|right)\b)*\)"
@@ -44,7 +56,7 @@ class CannotVerify(ValueError):
     """Dữ liệu hoặc phạm vi của bộ kiểm định chưa đủ để kết luận."""
 
 
-def _expression(value):
+def _expression(value, *, positive_symbols=()):
     """Chỉ chuyển cú pháp toán được hỗ trợ sang SymPy."""
     if type(value) not in (str, int, float):
         raise CannotVerify("Cần một biểu thức dạng chuỗi hoặc số.")
@@ -69,6 +81,8 @@ def _expression(value):
             if node.id in _CONSTANTS:
                 return _CONSTANTS[node.id]
             if re.fullmatch(r"[a-z]", node.id):
+                if node.id in positive_symbols:
+                    return sp.Symbol(node.id, positive=True)
                 return sp.Symbol(node.id, real=True)
         if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
             operand = convert(node.operand)
@@ -139,6 +153,8 @@ def _compare(actual, expected, description):
     # Một phản ví dụ chính xác đủ để bác bỏ đồng nhất thức. Khớp ở vài điểm
     # không đủ để xác nhận, nên trường hợp còn lại được đánh dấu chưa kiểm định.
     for sample in (0, 1, -1, 2, -2, 3):
+        if sample <= 0 and any(symbol.is_positive for symbol in different.free_symbols):
+            continue
         value = different.subs({symbol: sample for symbol in different.free_symbols})
         if value.is_finite is True and value.is_zero is False:
             return False, f"{description} không khớp khi thay các biến bằng {sample}."
@@ -148,7 +164,14 @@ def _compare(actual, expected, description):
 def _identity(data):
     if any(isinstance(data[side], str) and "=" in data[side] for side in ("left", "right")):
         raise CannotVerify("identity cần hai biểu thức riêng, mỗi biểu thức không chứa dấu =. Dùng tangent để kiểm tra phương trình tiếp tuyến.")
-    left, right = _expression(data["left"]), _expression(data["right"])
+    positive_symbols = data.get("positive_symbols", [])
+    if not isinstance(positive_symbols, list) or len(positive_symbols) > 26 or not all(
+        isinstance(name, str) and re.fullmatch(r"[a-z]", name) for name in positive_symbols
+    ):
+        raise CannotVerify("positive_symbols phải là danh sách tên biến dương, mỗi tên là một chữ thường.")
+    left, right = (
+        _expression(data[side], positive_symbols=positive_symbols) for side in ("left", "right")
+    )
     if not left.free_symbols and not right.free_symbols:
         return _compare(_evaluate_real(left, {}), _evaluate_real(right, {}), "Hai vế")
     return _compare(left, right, "Hai vế")
@@ -649,17 +672,21 @@ def answer_claim_key(text: str, kind: str = "") -> tuple[str, ...]:
     text = _claim_formula(text, kind)
     span = _MATH_SPAN.fullmatch(text.strip())
     if span:
-        text = next(part for part in span.groups() if part is not None).rstrip().removesuffix(".")
+        text = next(part for part in span.groups() if part is not None)
     elif "=" not in text:
         return (text,)
+    text = text.strip().rstrip(".,;")
     parts = []
     for part in text.split("="):
         part = _normalize_power_notation(part.strip())
+        part = _MATH_SPACING.sub("", part)
+        part = re.sub(r"\\(?:left|right|bigl|bigr|Bigl|Bigr)\b", "", part)
+        part = _SUBSCRIPT.sub(lambda match: "_{" + next(g.strip() for g in match.groups() if g is not None) + "}", part)
         part = re.sub(r"\s*([+\-^])\s*", r"\1", part)
         fraction = _INTEGER_FRACTION.fullmatch(part)
         if fraction:
             part = f"{fraction[1]}/{fraction[2]}"
-        part = re.sub(r"\\(?:cdot|times)(?![A-Za-z])", "·", part)
+        part = re.sub(r"\\(?:cdot|times)(?![A-Za-z])|[×*]", "·", part.replace("**", "^"))
         part = _INTEGER_BINOMIAL.sub(r"C(\1,\2)", part)
         parts.append(re.sub(r"\s*([(),/·])\s*", r"\1", part))
     return tuple(parts)
@@ -670,33 +697,102 @@ def _normalize_power_notation(text: str) -> str:
     return _INTEGER_EXPONENT.sub(lambda match: "^" + match[1].removeprefix("+"), text)
 
 
-def claim_matches_answer(claim: str, content: str, kind: str = "") -> bool:
-    if claim in content:
-        return True
-    claim = _claim_formula(claim, kind)
-    if claim in content:
-        return True
-    target = answer_claim_key(claim)
-    if not all(target):
-        return False
-    if len(target) == 1:
-        if not _NUMERIC_FRACTION.fullmatch(target[0]):
-            return False
-        return any(answer_claim_key(span[0])[-1] == target[0] for span in _MATH_SPAN.finditer(content))
-    # So khớp các vế nguyên vẹn để tránh nhầm 3/5 với 3/50 hoặc 3/5 + x.
+def _equations_in_answer(content):
     for span in _MATH_SPAN.finditer(content):
-        parts = answer_claim_key(span[0])
+        body = next(part for part in span.groups() if part is not None)
+        aligned = _ALIGNED.fullmatch(body.strip())
+        if not aligned:
+            yield answer_claim_key(span[0])
+            continue
+        chain = ()
+        for row in _ALIGNMENT_ROW.split(aligned[1]):
+            if not row.strip():
+                continue
+            parts = answer_claim_key(row.replace("&", ""))
+            if parts[0]:
+                if chain:
+                    yield chain
+                chain = parts
+            elif chain and all(parts[1:]):
+                chain += parts[1:]
+        if chain:
+            yield chain
+
+
+def _split_length_unit(part):
+    unit = _LENGTH_UNIT_SUFFIX.search(part)
+    if unit is None:
+        return part, ""
+    expression = part[:unit.start()].rstrip()
+    if not expression or (not expression[-1].isdigit() and expression[-1] != ")"):
+        return part, ""
+    suffix = (unit[1] or unit[2]).strip() + (unit[3] or "")
+    return expression, suffix.replace("²", "^2").replace("³", "^3")
+
+
+def _matching_equations(target, content):
+    if not all(target):
+        return
+    # So khớp các vế nguyên vẹn để tránh nhầm 3/5 với 3/50 hoặc 3/5 + x.
+    for parts in _equations_in_answer(content):
         if (
             len(target) == 2 and len(parts) == 3
             and _DERIVATIVE_NOTATION.fullmatch(parts[0])
             and _DERIVATIVE_OPERATOR.fullmatch(parts[1])
             and (parts[0], parts[2]) == target
         ):
-            return True
+            yield parts
+            continue
         for index in range(len(parts) - len(target) + 1):
-            if parts[index:index + len(target)] == target:
-                return True
-    return False
+            window = parts[index:index + len(target)]
+            if all(
+                expected == shown or (
+                    position > 0 and not _split_length_unit(expected)[1]
+                    and expected == _split_length_unit(shown)[0]
+                )
+                for position, (expected, shown) in enumerate(zip(target, window))
+            ):
+                yield parts
+                break
+
+
+def claim_matches_answer(claim: str, content: str, kind: str = "") -> bool:
+    claim_math = _claim_formula(claim, kind)
+    target = answer_claim_key(claim_math)
+    if len(target) > 1:
+        if any(_matching_equations(target, content)):
+            return True
+        if claim_math != claim and claim_math in content:
+            return True
+        if kind in _FORMULA_CHECKS and claim_math == claim and not _MATH_SPAN.search(claim):
+            return any(answer_claim_key(line.strip()) == target for line in content.splitlines())
+        return claim in content
+    if claim in content or claim_math in content:
+        return True
+    return bool(_NUMERIC_FRACTION.fullmatch(target[0])) and any(
+        parts[-1] == target[0] for parts in _equations_in_answer(content)
+    )
+
+
+def _displayed_identity_error(claim, content):
+    target = answer_claim_key(claim, "identity")
+    if len(target) < 2:
+        return ""
+    for parts in _matching_equations(target, content):
+        for left, right in zip(parts, parts[1:]):
+            left, left_unit = _split_length_unit(left)
+            right, right_unit = _split_length_unit(right)
+            if left_unit and right_unit and left_unit != right_unit:
+                continue
+            if not all(_NUMERIC_ARITHMETIC.fullmatch(part) for part in (left, right)):
+                continue
+            try:
+                valid, reason = _compare(_real(left.replace("·", "*")), _real(right.replace("·", "*")), "Phép tính trong lời giải")
+            except (CannotVerify, ValueError, SyntaxError, ArithmeticError):
+                continue
+            if not valid:
+                return reason
+    return ""
 
 
 def validate_claims(content, checks):
@@ -742,6 +838,9 @@ def validate_claims(content, checks):
         else:
             try:
                 verified, reason = _VALIDATORS[kind](data)
+                if verified and kind == "identity":
+                    reason = _displayed_identity_error(claim, content)
+                    verified = not reason
                 status = "verified" if verified else "failed"
             except (CannotVerify, SyntaxError) as exc:
                 status, reason = "unchecked", str(exc)

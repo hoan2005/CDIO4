@@ -21,7 +21,8 @@ class ChatMediaTests(unittest.TestCase):
         for attachments, mimes in [
             ({"image": self.image}, ["image/png"]),
             ({"audio": self.audio}, ["audio/webm"]),
-            ({"image": self.image, "audio": self.audio, "message": "Giải giúp mình"}, ["image/png", "audio/webm"]),
+            ({"image": self.image, "audio": self.audio, "message": "Giải giúp mình",
+              "response_mode": "concise"}, ["image/png", "audio/webm"]),
         ]:
             with self.subTest(mimes=mimes), patch.object(
                 xuly_chatbot.llm_client, "generate_json", return_value={"content": "Tính x."}
@@ -39,6 +40,7 @@ class ChatMediaTests(unittest.TestCase):
                 question, conversation = solve.call_args.args
                 self.assertEqual(question.count("Tính x."), len(mimes))
                 self.assertEqual(conversation, "media-test")
+                self.assertEqual(solve.call_args.kwargs["response_mode"], attachments.get("response_mode", "auto"))
                 if "message" in attachments:
                     self.assertTrue(question.startswith("Giải giúp mình"))
 

@@ -3,6 +3,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
+from orchestrator.response_strategy import ResponseMode
+
 
 class ChatImage(BaseModel):
     mime_type: Literal["image/jpeg", "image/png", "image/webp"]
@@ -13,9 +15,11 @@ class ChatAudio(BaseModel):
     mime_type: Literal["audio/webm", "audio/ogg", "audio/m4a"]
     data: str = Field(max_length=4 * ((2 * 1024 * 1024 + 2) // 3))
 
+
 class ChatRequest(BaseModel):
     conversation_id: str
     message: str
+    response_mode: ResponseMode = "auto"
     image: ChatImage | None = None
     audio: ChatAudio | None = None
 

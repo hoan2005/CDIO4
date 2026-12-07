@@ -6,6 +6,7 @@ from uuid import uuid4
 from chemas.chatbot import ChatRequest
 from controller import xuly_chatbot
 from math_engine.answer_validation import validate_claims
+from test_chat_response_strategy import review_result
 from orchestrator.llm_client import LLMClient, Model
 from router.chatbot import gui_chatbot
 
@@ -20,6 +21,17 @@ def tangent(line):
 
 
 class MathValidatorTests(unittest.TestCase):
+    def test_cube_diagonal_requires_the_positive_side_assumption(self):
+        formula = r"$AC'=a\sqrt{3}$"
+        check = claim(formula, "identity", left="sqrt(3*a^2)", right="a*sqrt(3)")
+        self.assertEqual(validate_claims(formula, [check])[0]["status"], "failed")
+        check["input"]["positive_symbols"] = ["a"]
+        self.assertEqual(validate_claims(formula, [check])[0]["status"], "verified")
+        wrong = r"$AC'=a\sqrt{2}$"
+        check["claim"] = wrong
+        check["input"]["right"] = "a*sqrt(2)"
+        self.assertEqual(validate_claims(wrong, [check])[0]["status"], "failed")
+
     def test_tangent_checks_contact_and_slope(self):
         for line, reason in (("4*x-5", "Tung độ"), ("3*x-2", "Hệ số góc")):
             with self.subTest(line=line):
@@ -102,6 +114,35 @@ class MathValidatorTests(unittest.TestCase):
         wrong = content.replace(r"\frac{3}{5}", r"\frac{3}{50}")
         self.assertEqual(validate_claims(wrong, checks)[-1]["status"], "unchecked")
 
+    def test_area_checks_match_aligned_formulas_and_calculate_all_three(self):
+        content = r"""
+$$
+\begin{aligned}
+S_\text{xq} &= 2 \times \left(4+3\right) \times 5 \\
+            &= 70\,\mathrm{cm}^2, \\
+S_\mathrm{đáy} &= 2 \cdot 4\,\cdot 3 = 24\,\mathrm{cm}^2, \\
+S_{tp} &= 70+24 = 94\,\mathrm{cm}^{2}.
+\end{aligned}
+$$
+"""
+        checks = [
+            claim(r"S_{xq} = 2 \cdot (4 + 3) \cdot 5", "identity", left="2*(4+3)*5", right="70"),
+            claim(r"S_{\text{đáy}} = 2 \cdot 4 \cdot 3", "identity", left="2*4*3", right="24"),
+            claim("S_{tp} = 70 + 24", "identity", left="70+24", right="94"),
+        ]
+        self.assertEqual([item["status"] for item in validate_claims(content, checks)], ["verified"] * 3)
+        wrong = content.replace(r"94\,\mathrm{cm}", r"93\,\mathrm{cm}")
+        self.assertEqual(validate_claims(wrong, checks)[2]["status"], "failed")
+
+    def test_formula_matching_rejects_changed_value_or_label(self):
+        content = r"$$S_{tp}=7+24=31\,\mathrm{cm}^2$$"
+        checks = [
+            claim("S_{tp} = 7 + 2", "identity", left="7+2", right="9"),
+            claim("S_{xq} = 7 + 24", "identity", left="7+24", right="31"),
+            claim(r"S_{tp} = 31\,\mathrm{m}^2", "identity", left="7+24", right="31"),
+        ]
+        self.assertEqual([item["status"] for item in validate_claims(content, checks)], ["unchecked"] * 3)
+
     def test_probability_checks_link_the_formula_when_the_prose_differs(self):
         content = (
             r"Tổng số cách chọn 2 bi từ 5 bi: $\binom{5}{2}=10$. "
@@ -148,6 +189,7 @@ class AnswerFlowTests(unittest.TestCase):
         with (
             patch.object(xuly_chatbot, "create_plan", return_value=plan),
             patch.object(xuly_chatbot.llm_client, "generate_json", side_effect=[draft("12/25"), correct]) as call,
+            patch.object(xuly_chatbot, "review_answer", return_value=[]),
             patch("builtins.print"),
         ):
             body = self.ask(question)
@@ -170,7 +212,10 @@ class AnswerFlowTests(unittest.TestCase):
         ]}
         with (
             patch.object(xuly_chatbot, "llm_client", llm),
-            patch.object(llm, "request_once", side_effect=[{"skills": ["equations"]}, raw_plan, plan, draft]) as call,
+            patch.object(llm, "request_once", side_effect=[
+                {"skills": ["equations"]}, raw_plan, plan,
+                draft, review_result(final_formula="passed"),
+            ]) as call,
             patch("builtins.print"),
         ):
             body = self.ask("Giải phương trình (x^2-1)/(x-1)=2.")
@@ -191,6 +236,7 @@ class AnswerFlowTests(unittest.TestCase):
             patch.object(xuly_chatbot, "create_plan", return_value=plan),
             patch.object(xuly_chatbot, "llm_client", llm),
             patch.object(llm, "_groq_post", return_value=completion) as call,
+            patch.object(xuly_chatbot, "review_answer", return_value=[]),
         ):
             body = self.ask("Tìm tiếp tuyến của y=x^2 tại x=2.")
         call.assert_called_once()
@@ -215,6 +261,7 @@ class AnswerFlowTests(unittest.TestCase):
         with (
             patch.object(xuly_chatbot, "create_plan", return_value=plan),
             patch.object(xuly_chatbot.llm_client, "generate_json", side_effect=[tangent("3*x-2"), draft]) as call,
+            patch.object(xuly_chatbot, "review_answer", return_value=[]),
             patch("builtins.print"),
         ):
             body = self.ask("Vẽ đồ thị và tìm tiếp tuyến tại x=2 của y=x^2.")
@@ -226,6 +273,43 @@ class AnswerFlowTests(unittest.TestCase):
         self.assertIn('"goals": ["Tìm tiếp tuyến"]', call.call_args.args[1])
         self.assertEqual(body["message"]["answer_validation"]["attempts"], 2)
         self.assertEqual(body["message"]["content"], draft["content"])
+
+    def test_draws_cube_and_uses_answer_task_to_return_the_symbolic_diagonal(self):
+        question = (
+            "Vẽ hình lập phương ABCD.A'B'C'D' cạnh tùy ý. Vẽ đường chéo khối AC' "
+            "và nêu công thức tính độ dài đường chéo khối theo cạnh a."
+        )
+        formula = r"$AC'=a\sqrt{3}$"
+        plan = {"visual_dimension": "3d", "tasks": [
+            {"id": "cube", "operation": "draw_cube", "input": {"side_length": 1}},
+            {"id": "diagonal", "operation": "draw_line", "depends_on": ["cube"],
+             "input": {"points": ["A", "C'"], "extent": "segment"}},
+            {"id": "formula", "operation": "answer", "depends_on": ["diagonal"], "input": {
+                "question": "Nêu công thức độ dài AC' theo cạnh a.",
+                "math_context": {"givens": ["ABCD.A'B'C'D' là hình lập phương cạnh a"],
+                                 "variables": ["a"], "conditions": ["a > 0"], "goals": ["Độ dài AC'"]},
+            }},
+        ]}
+        draft = {"content": f"Với cạnh $a>0$, đường chéo khối là {formula}.", "checks": [
+            claim(formula, "identity", left="sqrt(3*a^2)", right="a*sqrt(3)", positive_symbols=["a"]),
+        ]}
+        with (
+            patch.object(xuly_chatbot.llm_client, "generate_json", side_effect=[
+                {"skills": ["cube"]}, plan,
+                draft, review_result(final_formula="passed", figure_consistency="passed"),
+            ]) as call,
+            patch("builtins.print"),
+        ):
+            response = self.ask(question)
+
+        self.assertTrue(response["success"], response)
+        self.assertEqual([obj["kind"] for obj in response["canvas"]["add"]], ["cube", "line"])
+        self.assertEqual(response["message"]["content"], draft["content"])
+        self.assertEqual(response["message"]["answer_validation"]["ratio"], 1)
+        self.assertEqual(call.call_args_list[2].kwargs["stage"], "explain")
+        prompt = call.call_args_list[2].args[1]
+        self.assertIn('"answer_questions": ["Nêu công thức độ dài AC\' theo cạnh a."]', prompt)
+        self.assertIn('"conditions": ["a > 0"]', prompt)
 
     def test_draws_and_solves_the_square_pyramid_in_one_request_without_a_model(self):
         question = (
@@ -307,6 +391,7 @@ class AnswerFlowTests(unittest.TestCase):
         with (
             patch.object(xuly_chatbot, "create_plan", return_value=plan),
             patch.object(xuly_chatbot.llm_client, "generate_json", return_value=draft) as call,
+            patch.object(xuly_chatbot, "review_answer", return_value=[]),
             patch("builtins.print"),
         ):
             body = self.ask("Giải phương trình x+1=3.")
@@ -330,17 +415,17 @@ class AnswerFlowTests(unittest.TestCase):
         self.assertEqual(report["checks"][1]["status"], "unchecked")
         self.assertEqual(report["checks"][1]["claim"], extra)
 
-    def test_theory_does_not_request_checks(self):
+    def test_theory_can_return_an_empty_check_list(self):
         plan = {"needs_symbolic_compute": False, "tasks": [{"operation": "answer"}]}
         with (
             patch.object(xuly_chatbot, "create_plan", return_value=plan),
-            patch.object(xuly_chatbot.llm_client, "generate_text", return_value="Định nghĩa tiếp tuyến.") as plain,
-            patch.object(xuly_chatbot.llm_client, "generate_json") as structured,
+            patch.object(xuly_chatbot.llm_client, "generate_json", side_effect=[
+                {"content": "Định nghĩa tiếp tuyến.", "checks": []}, review_result(),
+            ]) as structured,
             patch("builtins.print"),
         ):
             body = self.ask("Nêu định nghĩa của tiếp tuyến.")
-        plain.assert_called_once()
-        structured.assert_not_called()
+        self.assertEqual([call.kwargs["stage"] for call in structured.call_args_list], ["math", "answer_review"])
         self.assertEqual(body["message"]["answer_validation"]["status"], "not_required")
         self.assertIsNone(body["message"]["answer_validation"]["ratio"])
 

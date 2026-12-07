@@ -135,7 +135,7 @@ export const useAppStore = create<AppState>(
     // SEND MESSAGE
     // ========================================================
 
-    sendMessage: async (text, attachments) => {
+    sendMessage: async (text, attachments, responseMode) => {
       if (get().isLoading) return
 
       // ------------------------------------------------------
@@ -210,6 +210,7 @@ export const useAppStore = create<AppState>(
             conversationId,
 
           message: text,
+          response_mode: responseMode,
 
         }, attachments, progress => {
           set(state => ({

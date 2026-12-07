@@ -1,18 +1,16 @@
+from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+_BACKEND_DIR = Path(__file__).resolve().parent
 
 class Settings(BaseSettings):
-    # Các biến cấu hình với kiểu dữ liệu cụ thể
     PROJECT_NAME: str
-    PORT: int 
-    
-    # Cấu hình bảo mật
- 
+    PORT: int
+    model_config = SettingsConfigDict(
+        env_file=(_BACKEND_DIR.parent / ".env", _BACKEND_DIR / ".env"),
+        extra="ignore",
+    )
 
-    # Chỉ định file .env để đọc
-    model_config = SettingsConfigDict(env_file=r"\backend\.env", extra="ignore")
-
-# Khởi tạo đối tượng settings để dùng chung cho toàn dự án
 settings = Settings()
 

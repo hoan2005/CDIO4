@@ -294,6 +294,7 @@ export interface CanvasDelta {
 // =============================================
 
 export type MessageRole = 'user' | 'assistant'
+export type ResponseMode = 'auto' | 'concise' | 'standard' | 'detailed'
 
 export interface ChatAttachments {
   image?: File
@@ -301,7 +302,7 @@ export interface ChatAttachments {
 }
 
 export interface LLMModel {
-  stage: 'image' | 'audio' | 'classify' | 'plan' | 'check' | 'repair' | 'math' | 'explain'
+  stage: 'image' | 'audio' | 'classify' | 'plan' | 'check' | 'repair' | 'math' | 'explain' | 'answer_review'
   provider: string
   model: string
 }
@@ -312,7 +313,7 @@ export interface LLMProgress extends LLMModel {
 }
 
 export interface AnswerValidation {
-  status: 'not_required' | 'verified' | 'partial' | 'failed' | 'unavailable'
+  status: 'not_required' | 'verified' | 'reviewed' | 'partial' | 'failed' | 'unavailable'
   attempts: number
   passed: number
   total: number
@@ -323,6 +324,11 @@ export interface AnswerValidation {
     type?: string
     proposed_claim?: string
     status: 'verified' | 'unchecked' | 'failed'
+    reason: string
+  }[]
+  review?: {
+    criterion: 'final_formula' | 'expansion' | 'substitution' | 'units' | 'figure_consistency'
+    status: 'passed' | 'failed' | 'not_applicable' | 'unchecked'
     reason: string
   }[]
 }
@@ -350,6 +356,7 @@ export interface Message {
 export interface ChatRequest {
   conversation_id: string
   message: string
+  response_mode?: ResponseMode
 }
 
 export interface ChatResponse {
@@ -407,7 +414,7 @@ export interface AppState {
   selectedObject: CanvasObjectSelection
   setSelectedObject: (selection: CanvasObjectSelection) => void
 
-  sendMessage: (text: string, attachments?: ChatAttachments) => Promise<void>
+  sendMessage: (text: string, attachments?: ChatAttachments, responseMode?: ResponseMode) => Promise<void>
   connectCanvasPoints: (startPoint: string, endPoint: string) => Promise<void>
   applyCanvasDelta: (delta: CanvasDelta) => void
   addCanvasObjects: (objects: CanvasObject[]) => void

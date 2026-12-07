@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 from controller import xuly_chatbot
 from controller.xuly_chatbot import _collect_state_points, _is_canvas_delete_request
 from controller.execution_controller import ExecutionController
+from geometry_validator.geometry_model import recompute_dependents
 from math_engine.draw.draw_2D_3D import draw_angle, draw_equal_segments, draw_line
 from math_engine.draw.draw_3D import draw_polygon_3d
 from orchestrator.orchestrator import (
@@ -19,9 +20,66 @@ from orchestrator.orchestrator import (
 from orchestrator.prompt import ORCHESTRATOR_SYSTEM_PROMPT
 from controller.final_answer_prompt import FINAL_ANSWER_SYSTEM_PROMPT
 from state.state_manager import StateManager
+from test_chat_response_strategy import review_result
 
 
 class CanvasPlanningFeatureTests(unittest.TestCase):
+    def test_projects_onto_plane_named_in_same_plan_and_recomputes_after_point_moves(self):
+        question = "Vẽ mặt phẳng (P), hình chiếu H của M lên (P), rồi nối MH."
+        plan = {"visual_dimension": "3d", "tasks": [
+            {"id": "plane", "operation": "draw_plane", "input": {"name": "P", "coefficients": [1, 0, 1, -1]}},
+            {"id": "point", "operation": "draw_point", "input": {"name": "M", "coordinates": {"M": [2, 3, 5]}}},
+            {"id": "foot", "operation": "draw_point", "depends_on": ["plane", "point"], "input": {
+                "name": "H", "coordinates": {"H": [2, 3, 0]},
+                "constructions": {"H": {"construct": "plane_perpendicular_foot", "depends_on": ["M"],
+                                         "params": {"plane": "(P)"}}},
+            }},
+            {"id": "line", "operation": "draw_line", "depends_on": ["foot"], "input": {"points": ["M", "H"]}},
+        ]}
+        conversation_id = str(uuid4())
+        self.addCleanup(xuly_chatbot.state_manager.delete_conversation, conversation_id)
+        with (
+            patch.object(xuly_chatbot.llm_client, "generate_json", side_effect=[
+                {"skills": ["projection"]}, plan, {"content": "Đã dựng H và nối MH.", "checks": []},
+                review_result(figure_consistency="passed"),
+            ]),
+            patch("builtins.print"),
+        ):
+            response = xuly_chatbot.xuly_thongtin(question, conversation_id)
+        self.assertTrue(response["success"], response["message"]["content"])
+        objects = xuly_chatbot.state_manager.get_state(conversation_id)["canvas_objects"]
+        foot = next(obj for obj in objects.values() if obj["label"] == "H")
+        for actual, expected in zip(foot["position"], [-1, 3, 2]):
+            self.assertAlmostEqual(actual, expected)
+        _, recomputed = recompute_dependents(objects, {"M": [2, 3, 7]})
+        for actual, expected in zip(recomputed["H"], [-2, 3, 3]):
+            self.assertAlmostEqual(actual, expected)
+
+    def test_quiz_uses_full_question_without_unsolicited_histograms(self):
+        question = (
+            "Câu 1. Nguyên hàm của e^x là: A. x B. e^x+C C. 0 D. 1.\n"
+            "Câu 2. Theo hình vẽ bên, chọn thể tích đúng: A. công thức 1 B. công thức 2 C. công thức 3 D. công thức 4.\n"
+            "Câu 3. Hai mẫu có tần số 3,4,8,6,4 và 6,8,16,12,8. Tính và so sánh độ lệch chuẩn. "
+            "A. s1=s2 B. s1=2s2 C. 2s1=s2 D. 4s1=s2."
+        )
+        proposal = {"problem_type": "statistics", "needs_visual": True, "needs_symbolic_compute": True, "tasks": [
+            {"id": "chart", "operation": "draw_histogram", "input": {"groups": [[8, 10, 3]]}},
+            {"id": "solve", "operation": "answer", "depends_on": ["chart"], "input": {"question": "Tính trung vị."}},
+        ]}
+        with patch.object(xuly_chatbot.llm_client, "generate_json", side_effect=[
+            {"skills": ["statistics", "calculus"]}, proposal,
+        ]):
+            plan = Orchestrator(xuly_chatbot.llm_client).create_plan(question)
+        self.assertFalse(plan["needs_visual"])
+        self.assertEqual([task["operation"] for task in plan["tasks"]], ["answer"])
+        self.assertEqual(plan["tasks"][0]["input"], {"question": question})
+        with patch.object(xuly_chatbot.llm_client, "generate_json", side_effect=[
+            {"skills": ["statistics"]},
+            {**proposal, "tasks": [proposal["tasks"][0]]},
+        ]):
+            plan = Orchestrator(xuly_chatbot.llm_client).create_plan(question + "\nVẽ thêm biểu đồ histogram cho Câu 3.")
+        self.assertIn("draw_histogram", [task["operation"] for task in plan["tasks"]])
+
     def test_draw_line_distinguishes_infinite_lines_from_segments(self):
         line_input = {
             "points": ["A", "B"],
@@ -45,8 +103,10 @@ class CanvasPlanningFeatureTests(unittest.TestCase):
                     {"id": "cube", "domain": "geometry", "operation": "draw_cube", "input": data},
                 ]}
                 with (
-                    patch.object(xuly_chatbot.llm_client, "generate_json", return_value=plan),
-                    patch.object(xuly_chatbot.llm_client, "generate_text", return_value="Đã vẽ hình."),
+                    patch.object(xuly_chatbot.llm_client, "generate_json", side_effect=[
+                        {"skills": ["cube"]}, plan, {"content": "Đã vẽ hình.", "checks": []},
+                        review_result(figure_consistency="passed"),
+                    ]),
                     patch("builtins.print"),
                 ):
                     response = xuly_chatbot.xuly_thongtin(question, conversation_id)

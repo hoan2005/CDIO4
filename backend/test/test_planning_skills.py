@@ -6,6 +6,7 @@ from uuid import uuid4
 from controller import xuly_chatbot
 from orchestrator.llm_client import LLMClient
 from orchestrator.orchestrator import Orchestrator, PlanValidationError, validate_plan
+from test_chat_response_strategy import review_result
 
 
 class PlanningSkillTests(unittest.TestCase):
@@ -36,7 +37,8 @@ class PlanningSkillTests(unittest.TestCase):
             {"skills": ["cube", "pyramid", "projection", "cube"]},
             {"tasks": [cube, bad_pyramid, projection]},
             {"tasks": [cube, pyramid, projection]},
-            "Đã vẽ hình và hình chiếu.",
+            {"content": "Đã vẽ hình và hình chiếu.", "checks": []},
+            review_result(figure_consistency="passed"),
         ]
         with (
             patch.object(xuly_chatbot, "llm_client", self.client),
@@ -49,8 +51,8 @@ class PlanningSkillTests(unittest.TestCase):
             )
         self.assertTrue(response["success"], response["message"]["content"])
         self.assertEqual([call.kwargs["stage"] for call in calls.call_args_list],
-                         ["classify", "plan", "plan", "explain"])
-        self.assertEqual(calls.call_args_list[0].args[0].provider, "Gemini")
+                         ["classify", "plan", "plan", "explain", "answer_review"])
+        self.assertEqual(calls.call_args_list[0].args[0], self.client.routes["classify"][0])
         planner = calls.call_args_list[1].args[1]
         for title in ("Hình lập phương (cube)", "Hình chóp (pyramid)", "Hình chiếu vuông góc (projection)"):
             self.assertEqual(planner.count(title), 1)
@@ -63,7 +65,7 @@ class PlanningSkillTests(unittest.TestCase):
 
     def test_invalid_classifier_selection_uses_local_matching(self):
         plan = {"tasks": [{"operation": "draw_cube", "input": {"side_length": 5}}]}
-        with patch.object(self.client, "request_once", side_effect=[{"skills": ["../prompt"]}, plan]) as calls:
+        with patch.object(self.client, "request_once", side_effect=[{"skills": ["../prompt"]}, {"skills": ["../prompt"]}, plan]) as calls:
             result = Orchestrator(self.client).create_plan("Vẽ hình lập phương màu xanh, cạnh 5.")
         self.assertIn("Hình lập phương (cube)", calls.call_args.args[1])
         self.assertNotIn("Hình chóp (pyramid)", calls.call_args.args[1])
@@ -76,7 +78,10 @@ class PlanningSkillTests(unittest.TestCase):
         plan = {"needs_symbolic_compute": False, "tasks": [plot]}
         with (
             patch.object(xuly_chatbot, "llm_client", self.client),
-            patch.object(self.client, "request_once", side_effect=[{"skills": ["unknown"]}, plan, "Đã vẽ đồ thị."]) as calls,
+            patch.object(self.client, "request_once", side_effect=[
+                {"skills": ["unknown"]}, {"skills": ["unknown"]}, plan,
+                {"content": "Đã vẽ đồ thị.", "checks": []}, review_result(figure_consistency="passed"),
+            ]) as calls,
             patch("builtins.print"),
         ):
             response = xuly_chatbot.xuly_thongtin(
@@ -84,7 +89,7 @@ class PlanningSkillTests(unittest.TestCase):
                 self.conversation_id,
             )
         self.assertTrue(response["success"], response["message"]["content"])
-        planner_prompt = calls.call_args_list[1].args[1]
+        planner_prompt = calls.call_args_list[2].args[1]
         self.assertIn("Đồ thị và miền phẳng (graphs)", planner_prompt)
         self.assertIn("Giải tích THPT", planner_prompt)
         self.assertIn("input.show_extrema=true", planner_prompt)
@@ -136,7 +141,8 @@ class PlanningSkillTests(unittest.TestCase):
                 with (
                     patch.object(xuly_chatbot, "llm_client", self.client),
                     patch.object(self.client, "request_once", side_effect=[
-                        {"skills": ["plane_geometry"]}, plan, "OA vuông góc với d tại A.",
+                        {"skills": ["plane_geometry"]}, plan,
+                        {"content": "OA vuông góc với d tại A.", "checks": []}, review_result(final_formula="passed", figure_consistency="passed"),
                     ]) as calls,
                     patch("builtins.print"),
                 ):
@@ -158,10 +164,10 @@ class PlanningSkillTests(unittest.TestCase):
                 self.assertAlmostEqual(angle["angle_degrees"], 90)
                 self.assertIn("OA vuông góc với d", response["message"]["content"])
                 self.assertIn("Trong từng task answer, giữ đúng yêu cầu", calls.call_args_list[1].args[1])
-                answer_prompt = calls.call_args.args[1]
+                answer_prompt = calls.call_args_list[2].args[1]
                 self.assertIn("Nêu tính chất hoặc quan hệ", answer_prompt)
                 self.assertIn("Không dùng chính mệnh đề cần chứng minh", answer_prompt)
-                self.assertIn('"right_angle": true', calls.call_args.args[2])
+                self.assertIn('"right_angle": true', calls.call_args_list[2].args[2])
 
     def test_skill_ids_are_normalized_to_execution_domains(self):
         plan = validate_plan({

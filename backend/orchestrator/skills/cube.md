@@ -18,3 +18,7 @@
 - Khi dựng nhiều hình trong cùng plan, đặt tên khác nhau cho các đỉnh
   thuộc những hình độc lập. Tái sử dụng tên khi đề xác định chúng là cùng
   một điểm. Nếu đề còn hỏi tính toán, thêm task `answer`.
+- Với yêu cầu vẽ đường chéo khối, tạo task `draw_line` có `extent="segment"`,
+  dùng đúng hai đỉnh đề nêu và phụ thuộc task `draw_cube`. Nếu đề hỏi công
+  thức theo cạnh `a`, thêm task `answer` với mục tiêu công thức tổng quát và
+  điều kiện `a > 0` trong `math_context`. Kích thước dùng để vẽ chỉ minh họa.

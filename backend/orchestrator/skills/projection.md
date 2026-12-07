@@ -4,6 +4,10 @@
   Khai báo phép dựng trong map `input.constructions`. Ví dụ hình chiếu H
   của P lên (ABC) dùng
   `{"name":"H","constructions":{"H":{"construct":"plane_perpendicular_foot","depends_on":["P","A","B","C"],"params":{}}}}`.
+- Nếu mặt phẳng đã có tên và được khai báo bằng phương trình hoặc điểm gốc
+  và pháp tuyến, dùng `depends_on:["M"]` với `params:{"plane":"P"}`.
+  Task dựng H phụ thuộc task tạo M và task tạo mặt phẳng P nếu chúng được
+  tạo trong cùng kế hoạch.
   Với hình chiếu lên đường AB, dùng `perpendicular_foot` với
   `depends_on=["P","A","B"]`. Thứ tự đầu vào là điểm cần chiếu rồi các
   điểm xác định đường hoặc mặt.

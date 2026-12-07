@@ -236,3 +236,139 @@ ca
   luồng chat xác nhận phản hồi lỗi khi plan thiếu math_context, chuyển
   dữ kiện qua bước answer và chuyển cả khi đề có hình. Kết quả toàn bộ
   backend gồm 87 ca đạt và một ca API thật được bỏ qua.
+
+
+--- Chế độ Ngắn gọn từ giao diện đến lời giải ---
+
+1. Luồng hiện tại
+
+- Khi người dùng chọn Ngắn gọn rồi bấm Gửi, ChatInput.tsx và useAppStore.ts
+  chuyển lựa chọn thành response_mode="concise". chatService.ts gửi cùng đề
+  đến POST /chat/stream. Ví dụ phần JSON của request
+  {"conversation_id":"demo","message":"Giải phương trình 2x+3=11.","response_mode":"concise"}
+- ChatRequest kiểm tra response_mode. Router truyền giá trị này xuống
+  xuly_thongtin, kể cả khi đề đến từ ảnh hoặc ghi âm.
+- Bước soạn lời giải đọc đề, các ý cần trả lời và dữ liệu hình đã vẽ để chọn
+  dạng bài, bố cục và viết lời giải trong cùng một lượt LLM. Python gửi
+  response_depth="concise" và answer_style="direct" khi người dùng chọn
+  Ngắn gọn. Chế độ Tự động cho model tự chọn độ sâu và bố cục. Bảng cấu trúc
+  theo task_type nằm trong prompt của cả Groq và Gemini.
+- Backend hiện bảo đảm giá trị chế độ truyền tới LLM. Độ ngắn của lời giải
+  vẫn phụ thuộc vào việc LLM làm theo prompt. Bước kiểm định hiện kiểm tra
+  nội dung toán và đối chiếu với hình khi áp dụng, chưa đo độ dài phần trả lời.
+
+2. Mẫu system prompt đề xuất cho chế độ Ngắn gọn
+
+Khi response_depth="concise", ưu tiên quy tắc này khi chọn độ dài và bố cục.
+Trả lời ngay vào câu hỏi. Với câu hỏi khái niệm, dùng 1–2 câu. Với bài tính
+hoặc phương trình, dùng tối đa 3 bước chính cho mỗi ý. Viết công thức hoặc
+phép biến đổi cần thiết, rồi ghi kết quả cuối và đơn vị nếu có. Giữ điều kiện
+xác định và phép thử nghiệm khi cần để kết luận đúng. Với bài nhiều ý, trả lời
+đủ từng ý bằng các đoạn ngắn. Bỏ phần chép lại đề, mở bài và diễn giải lặp.
+Nếu backend cấp giới hạn độ dài, áp dụng giới hạn đó cho nội dung hiển thị
+trong content. Nếu cần trả JSON, vẫn cung cấp checks theo schema kiểm định.
+
+Ví dụ lời giải cho đề trên
+Từ $2x+3=11$ suy ra $2x=8$, nên $x=4$. Thử lại $2\cdot4+3=11$.
+
+3. Cách buộc đầu ra tuân thủ giới hạn nếu triển khai thêm
+
+- Chọn giới hạn đo được và truyền cùng prompt. Có thể bắt đầu thử với
+  80 từ cho một ý, rồi cấp ngân sách riêng cho đề nhiều ý. Đo trên content
+  đã giải mã, bỏ ký hiệu định dạng Markdown và dùng chung một cách đếm ở
+  mọi lần kiểm tra. Trường checks phục vụ kiểm định và đứng ngoài giới hạn.
+- Trong _generate_final_answer, kiểm tra giới hạn trước khi trả nội dung.
+  Nếu vượt, đưa số từ thực tế, mức cho phép và yêu cầu giữ các ý bắt buộc
+  vào phản hồi để LLM viết lại. Kiểm định lại bản mới theo các quy tắc toán
+  hiện có. Với bài có hình, dùng lại hình đã vẽ ở lần thử đó.
+- Nếu hết số lần sửa mà bản trả lời vẫn vượt giới hạn, thông báo chưa tạo
+  được bản ngắn đạt yêu cầu. Giữ công thức, điều kiện và đáp số nguyên vẹn
+  trong quá trình viết lại. Dùng giới hạn từ để đo độ dài và dùng các mục
+  trong đề để kiểm tra nội dung đã đủ.
+
+
+--- Model chính và dự phòng theo từng bước ---
+
+- Backend đọc GEMINI_FLASH, GEMINI_FLASH_LITE, GROQ_MODEL_GPT và
+  GROQ_MODEL_QWEN từ backend/.env để chọn model.
+- Khi có cả hai khóa, bước nhận diện dùng GPT-OSS 120B trước và Gemini 3.5
+  Flash-Lite dự phòng. Soạn lời giải và giải thích theo hình cũng dùng
+  GPT-OSS 120B trước và Gemini 3.5 Flash-Lite dự phòng. Lập kế hoạch và
+  các bước xử lý tọa độ dùng Gemini 3.8 Flash trước và Gemini 3.5 Flash-Lite
+  dự phòng.
+- Rà soát dùng Gemini 3.5 Flash-Lite trước và Gemini 3.8 Flash dự phòng.
+  Đọc ảnh dùng Gemini 3.5 Flash-Lite trước và Qwen 3.8 27B dự phòng.
+- Khi model báo 429 hoặc lỗi gateway/quá tải 502, 503, 504, backend chuyển
+  ngay sang model dự phòng. Giới hạn số lần thử vẫn áp dụng với lỗi tạm thời
+  khác hoặc lỗi định dạng.
+- Lần so sánh API dùng ba bài giải toán, một bài nhận diện và lập kế hoạch,
+  cùng bốn bản nháp để rà soát. Gemini 3.1 Flash-Lite giải đúng ba bài và
+  phát hiện đủ năm lỗi mục tiêu. Gemini 3.5 Flash-Lite lập đúng kế hoạch
+  mẫu trong khoảng 1 giây. GPT-OSS 20B và 120B nhận diện đúng bài mẫu.
+  Nhiều lượt giải và rà soát qua Groq trả 429. Gemini 3.8 Flash trả 503 ở
+  lần gọi lại. Các số đo trên phản ánh bộ mẫu và hạn mức trong lần chạy.
+
+
+--- Benchmark chọn model theo chức năng, 07/12/2026 ---
+
+- Bộ dữ liệu dùng chung gồm 32 ca cho 9 chức năng. Có đề toán tiếng Việt,
+  bản nháp đúng/sai đã gắn nhãn, tọa độ và ràng buộc, hai ảnh chữ cùng hai bản
+  ghi tạo bằng giọng tổng hợp. Không lấy dữ liệu từ hội thoại của người dùng.
+- Từng ứng viên của một chức năng nhận cùng các ca và cùng hướng dẫn. Mỗi
+  lượt gọi được đo riêng, không chạy cơ chế chuyển model dự phòng trong lúc
+  chấm. Backend kiểm tra schema, đáp án/đơn vị, các mục kiểm định Python,
+  nhãn lỗi đã biết hoặc tọa độ sau sửa tùy chức năng.
+- Báo cáo JSON lưu trạng thái, thời gian của từng lượt và số token vào, ra,
+  suy luận, tổng do API trả. Dùng p50 và p95 của các phản hồi đọc được để đo
+  độ trễ. Xếp tỉ lệ đạt trên toàn bộ lượt trước, rồi p50, rồi tổng token
+  trung vị. Lỗi 429, 503 và 504 được tính vào mức độ sẵn sàng. Dấu thiếu ở
+  trường token có nghĩa API không trả chỉ số đó. Groq Whisper được đo thời
+  gian và nội dung nhận dạng, API không trả token trong các lượt này.
+- Lệnh kiểm tra bộ ca trước khi gọi API
+  PYTHONPATH=backend python -m eval.model_benchmark --dry-run
+- Lệnh so sánh theo nhóm, chạy ba lần và giãn yêu cầu để hạn chế chạm quota
+  PYTHONPATH=backend python -m eval.model_benchmark --stage math answer_review --repeat 3 --jobs 1 --interval 6 --output /tmp/nckh-eval.json
+
+Lượt 1 với cả 9 chức năng và các cặp model đang cấu hình
+
+- Tổng cộng 64 lượt gọi, chạy tối đa 5 nhóm song song. Nhận diện đạt 4/4
+  với cả Gemini 3.5 Flash-Lite và GPT-OSS 120B. p50 lần lượt là 0,55 giây
+  và 0,98 giây, tổng token trung vị là 726 và 896.
+- Lập kế hoạch với Gemini 3.5 Flash-Lite đạt 3/4, p50 0,95 giây, tổng
+  token trung vị 2.435. Ca còn lại gặp lỗi API.
+- Giải toán với Gemini 3.5 Flash-Lite đạt 4/5, p50 1,20 giây, tổng token
+  trung vị 4.241. Ca còn lại có đáp số được tìm thấy nhưng thiếu một mục
+  kiểm định Python đạt. Ca giảm 15% cho kết quả 204.000 đồng, mất khoảng
+  1,04 giây và dùng 4.054 token vào cùng 187 token ra.
+- Rà soát với Gemini 3.5 Flash-Lite đạt 1/6. Bốn lượt lỗi API, một lượt
+  bỏ sót lỗi tên đoạn trên hình. Lượt bỏ sót phản hồi trong khoảng 1,01 giây
+  với 629 token vào và 250 token ra.
+- Kiểm tra ràng buộc và sửa tọa độ với Gemini 3.5 Flash-Lite đều đạt 1/3
+  trong lượt này. Gemini 3.8 Flash gặp lỗi API ở toàn bộ 26 lượt đã thử,
+  gồm 17 lỗi 429, 8 lỗi 503 và 1 lỗi 504.
+
+Lượt 2 với nhóm đa phương tiện và giải theo hình
+
+- Qwen 3.8 27B và Gemini 3.5 Flash-Lite cùng đọc đúng 2/2 ảnh. Qwen có
+  p50 1,32 giây và dùng khoảng 1.297 token trung vị. Gemini có p50 2,01
+  giây và dùng 1.190 token trung vị.
+- Gemini 3.5 Flash-Lite đọc đúng 1/2 bản ghi, p50 1,51 giây, trung vị 268
+  token. Groq Whisper không đạt hai ca này, p50 0,78 giây. Gemini 3.8 Flash
+  lỗi API cả hai ca. Giọng tổng hợp có thể khó đọc tên điểm và ký hiệu đại
+  số. Cần thêm bản ghi người thật trước khi chọn mặc định cho chức năng này.
+- Ca thể tích lập phương phát hiện một lỗi hữu ích. Lời giải viết đúng
+  64 cm³ nhưng model chọn bộ kiểm định thể tích hình chóp, vì vậy ca bị
+  chấm sai. Ca đọc nhãn độ dài sau đó được chỉnh bộ chấm để chấp nhận đơn
+  vị trong LaTeX và không đòi kiểm định số học cho việc chép lại nhãn.
+
+Lượt 3 kiểm tra lại giải theo hình với năm ứng viên
+
+- Sau khi chỉnh ca đọc nhãn, Gemini 3.5 Flash-Lite đạt 2/3, p50 0,62
+  giây, trung vị 4.200 token. Qwen 3.8 27B và GPT-OSS 120B mỗi model
+  đạt 1/3, hai lượt còn lại của từng model gặp lỗi API. GPT-OSS 20B và
+  Gemini 3.8 Flash không đạt ca nào trong lượt này.
+- Đề xuất thử Gemini 3.5 Flash-Lite cho nhận diện, lập kế hoạch, giải toán
+  và giải theo hình. GPT-OSS 120B vẫn là ứng viên dự phòng cho nhận diện.
+  Qwen 3.8 27B đứng đầu về tốc độ đọc ảnh trong cả hai lượt có kết quả.
+  Nhóm rà soát, ràng buộc, sửa tọa độ và ghi âm cần thêm số đo trước khi
+  chọn model chính. Tổng ba lượt là 106 lượt gọi, gồm các ca chạy lại.

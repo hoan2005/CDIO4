@@ -97,27 +97,28 @@ python -m pip install -r requirements.txt
 
 Nếu PowerShell báo chặn chạy script, đặt `Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned` rồi chạy lại lệnh kích hoạt. Thiết lập này chỉ áp dụng cho terminal hiện tại.
 
-Thiết lập các biến môi trường cần thiết. `PROJECT_NAME` và `PORT` được đọc khi
-backend khởi động. Có thể đặt các biến dưới đây trong `.env` ở thư mục gốc.
+Đặt các biến cấu hình trong `backend/.env`. Backend cũng đọc `.env` ở thư mục
+gốc và ưu tiên biến đã đặt trong terminal, sau đó đến `backend/.env`.
 
-```bash
-export PROJECT_NAME="Gia su Toan AI"
-export PORT=8000
-export GEMINI_API_KEY="your_gemini_api_key"
-export GROQ_API_KEY="your_groq_api_key"
-export GROQ_BASE_URL="https://api.groq.com/openai/v1"
-export GROQ_MODEL_GPT="openai/gpt-oss-120b"
-export GROQ_MODEL_QWEN="qwen/qwen3.8-27b"
-# Tùy chọn:
-export GEMINI_MODEL="gemini-3.5-flash-lite"
+```dotenv
+GEMINI_API_KEY=your_gemini_api_key
+PROJECT_NAME="NCKH"
+PORT=8000
+GROQ_API_KEY=your_groq_api_key
+GROQ_BASE_URL=https://api.groq.com/openai/v1
+GROQ_MODEL_GPT=openai/gpt-oss-120b
+GROQ_MODEL_QWEN=qwen/qwen3.8-27b
+GEMINI_FLASH="gemini-3.8-flash"
+GEMINI_FLASH_LITE="gemini-3.5-flash-lite"
 ```
 
-Không đưa API key vào mã nguồn hoặc commit API key lên Git.
+Khi có cả hai khóa, backend dùng GPT-OSS cho nhận diện, soạn lời giải và giải
+thích theo hình. Gemini Flash lập kế hoạch, còn Gemini Flash-Lite rà soát và
+đọc ảnh. Gemini Flash-Lite dự phòng cho nhận diện, lập kế hoạch, soạn lời giải
+và giải thích theo hình. Gemini Flash dự phòng cho rà soát, Qwen dự phòng
+cho đọc ảnh.
 
-Trong PowerShell, dùng `$env:PROJECT_NAME = "Gia su Toan AI"`,
-`$env:PORT = "8000"` và `$env:GEMINI_API_KEY = "your_gemini_api_key"` trong
-terminal chạy backend. Có thể đặt `GEMINI_ANSWER_MODEL` để chọn model Gemini
-dự phòng riêng cho lời giải.
+Không đưa API key vào mã nguồn hoặc commit API key lên Git.
 
 Khởi chạy backend:
 
@@ -277,6 +278,24 @@ tiếng Việt qua các model đang cấu hình, chạy từ thư mục `backend
 ```bash
 RUN_GEOMETRY_LLM_EVAL=1 PYTHONPATH=. python -m unittest discover -s test -p 'test_geometry_language_eval.py'
 ```
+
+### Benchmark model theo chức năng
+
+Chạy từ thư mục gốc bằng môi trường Python của repo.
+
+```bash
+PYTHONPATH=backend python -m eval.model_benchmark --dry-run
+PYTHONPATH=backend python -m eval.model_benchmark --routed-only --smoke --output /tmp/nckh-smoke.json
+PYTHONPATH=backend python -m eval.model_benchmark --repeat 3 --jobs 1 --interval 6 --output /tmp/nckh-eval.json
+```
+
+Bỏ `--routed-only` để so sánh thêm các ứng viên tương thích. Có thể giới hạn nhóm
+bài bằng `--stage math answer_review`. Các lệnh benchmark live gọi API qua
+khóa đã có trong môi trường. Dữ liệu là đề toán mẫu, ảnh chữ và tiếng đọc tổng hợp.
+Báo cáo lưu kết quả từng lượt, lỗi HTTP, độ trễ p50/p95 của phản hồi đọc được và
+số token do nhà cung cấp trả về. Các lượt chưa có số token được ghi là thiếu
+dữ liệu. Thứ tự xếp hạng ưu tiên tỉ lệ đạt, rồi đến p50 và tổng token trung vị.
+Việc chạy benchmark ghi báo cáo để đối chiếu trước khi chọn model trong cấu hình.
 
 ## Khắc phục sự cố
 

@@ -15,8 +15,24 @@ const modelStageLabels = {
   plan: 'Lập kế hoạch',
   check: 'Kiểm tra ràng buộc',
   repair: 'Sửa tọa độ',
-  math: 'Giải toán',
-  explain: 'Giải thích hình vẽ',
+  math: 'Soạn lời giải',
+  explain: 'Soạn lời giải theo hình',
+  answer_review: 'Rà soát lời giải',
+}
+
+const reviewCriterionLabels = {
+  final_formula: 'Công thức và kết quả cuối',
+  expansion: 'Khai triển và biến đổi',
+  substitution: 'Thay số',
+  units: 'Đơn vị',
+  figure_consistency: 'Đối chiếu với hình',
+}
+
+const reviewStatusLabels = {
+  passed: 'Đạt',
+  failed: 'Cần sửa',
+  unchecked: 'Chưa xác nhận',
+  not_applicable: 'Không áp dụng',
 }
 
 interface ChatMessageProps {
@@ -398,8 +414,11 @@ export default function ChatMessage({
 function ValidationSummary({ report }: { report: AnswerValidation }) {
   const verified = report.checks.filter(check => check.status === 'verified')
   const unchecked = report.checks.filter(check => check.status === 'unchecked')
-  let summary = 'Chưa có tỷ lệ kiểm định'
-  if (report.ratio !== null) {
+  const review = report.review?.filter(item => item.status !== 'not_applicable') ?? []
+  let summary = ''
+  if (report.status === 'failed') {
+    summary = 'Lời giải chưa vượt qua kiểm định'
+  } else if (report.ratio !== null) {
     const percent = new Intl.NumberFormat('vi-VN', {
       style: 'percent',
       maximumFractionDigits: 1,
@@ -407,13 +426,15 @@ function ValidationSummary({ report }: { report: AnswerValidation }) {
     summary = `Backend kiểm định đạt ${report.passed}/${report.total} mục (${percent})`
   } else if (report.status === 'not_required') {
     summary = 'Câu trả lời này không cần kiểm định tính toán'
-  } else if (report.status === 'partial' && report.total === 0) {
-    summary = 'Backend kiểm định đạt 0/0 mục. Lời giải chưa được kiểm định vì thiếu danh sách các mục cần kiểm định.'
+  } else if (report.status === 'partial' && review.length === 0) {
+    summary = 'Chưa đủ dữ liệu để kiểm định lời giải bằng Python'
+  } else if (report.status === 'unavailable') {
+    summary = 'Chưa có kết quả kiểm định lời giải'
   }
 
   return (
     <section aria-label="Kiểm định lời giải" style={{ marginTop: '12px', fontSize: '13px' }}>
-      <p><strong>{summary}</strong></p>
+      {summary && <p><strong>{summary}</strong></p>}
       {verified.length > 0 && (
         <ul>
           {verified.map(({ label, claim }, index) => (
@@ -447,6 +468,19 @@ function ValidationSummary({ report }: { report: AnswerValidation }) {
             })}
           </ul>
         </>
+      )}
+      {review.length > 0 && (
+        <details>
+          <summary>Rà soát lời giải bằng AI</summary>
+          <ul>
+            {review.map(({ criterion, status, reason }) => (
+              <li key={criterion}>
+                <strong>{reviewCriterionLabels[criterion]} · {reviewStatusLabels[status]}</strong>
+                <p>{reason}</p>
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
     </section>
   )

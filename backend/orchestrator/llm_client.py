@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import re
 import time
 from collections.abc import Callable
 from contextlib import contextmanager
@@ -17,6 +18,9 @@ PRIMARY_ATTEMPTS = 3
 FALLBACK_ATTEMPTS = 2
 DEFAULT_COMPLETION_TOKENS = 4096
 ANSWER_COMPLETION_TOKENS = 8192
+GEMINI_FLASH = "gemini-3.8-flash"
+GEMINI_FLASH_LITE = "gemini-3.5-flash-lite"
+_BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 
 @dataclass(frozen=True)
@@ -78,6 +82,15 @@ def _report(model: Model, stage: str, **progress):
 
 
 def _parse_object(text: str) -> dict:
+    text = text.strip().lstrip("\ufeff").strip()
+    if not text.startswith(("{", "[")):
+        fenced = re.fullmatch(r"```(?:json)?[ \t]*\r?\n(.*?)\r?\n?```", text, re.I | re.S)
+        if fenced:
+            text = fenced[1]
+        else:
+            blocks = re.findall(r"(?m)^[ \t]*```json[ \t]*\r?\n([\s\S]*?)^[ \t]*```[ \t]*$", text, re.I)
+            if len(blocks) == 1:
+                text = blocks[0]
     data = json.loads(text)
     if not isinstance(data, dict):
         raise ValueError("JSON trả về phải là một object.")
@@ -86,29 +99,61 @@ def _parse_object(text: str) -> dict:
 
 class LLMClient:
     def __init__(self, api_key=None, model=None, client=None):
-        load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+        load_dotenv(_BACKEND_DIR / ".env")
+        load_dotenv(_BACKEND_DIR.parent / ".env")
         self.api_key = api_key or os.getenv("GEMINI_API_KEY")
         self.groq_key = os.getenv("GROQ_API_KEY")
-        self.model = model or os.getenv("GEMINI_MODEL", "gemini-3.5-flash-lite")
+        flash = os.getenv("GEMINI_FLASH") or GEMINI_FLASH
+        flash_lite = os.getenv("GEMINI_FLASH_LITE") or GEMINI_FLASH_LITE
+        self.model = model or os.getenv("GEMINI_MODEL") or flash
         self.groq_base = os.getenv("GROQ_BASE_URL", "https://api.groq.com/openai/v1").rstrip("/")
         self._client = client
         self.gemini = Model("Gemini", self.model)
-        self.gemini_answer = Model("Gemini", os.getenv("GEMINI_ANSWER_MODEL") or self.model)
+        fallback_name = flash_lite if self.model != flash_lite else flash
+        self.gemini_backup = Model("Gemini", os.getenv("GEMINI_FALLBACK_MODEL") or fallback_name)
+        answer_primary = Model(
+            "Gemini", os.getenv("GEMINI_ANSWER_PRIMARY_MODEL") or self.model,
+        )
+        answer_fallback = self.gemini_backup if answer_primary == self.gemini else self.gemini
+        self.gemini_answer = Model("Gemini", os.getenv("GEMINI_ANSWER_MODEL") or answer_fallback.model)
+        gemini_review = Model("Gemini", os.getenv("GEMINI_REVIEW_MODEL") or flash_lite)
         self.gpt = Model("Groq", os.getenv("GROQ_MODEL_GPT", "openai/gpt-oss-120b"))
+        groq_classifier = Model("Groq", os.getenv("GROQ_CLASSIFY_MODEL") or self.gpt.model)
         self.qwen = Model("Groq", os.getenv("GROQ_MODEL_QWEN", "qwen/qwen3.8-27b"))
         self.whisper = Model("Groq", "whisper-large-v3")
+        thinking = self._gemini_pair(self.gemini, self.gemini_backup)
+        answers = (self.gpt, self.gemini_answer) if self.groq_key else self._gemini_pair(
+            answer_primary, self.gemini_answer,
+        )
+        reviews = self._gemini_pair(gemini_review, self.gemini)
+        classify = (groq_classifier, thinking[1]) if self.groq_key else thinking
+        geometry = audio = thinking
+        image = (reviews[0], self.qwen) if self.groq_key else reviews
+        if not (self.api_key or self._client) and self.groq_key:
+            thinking = answers = reviews = geometry = (self.gpt, self.qwen)
+            classify = (groq_classifier, self.gpt) if groq_classifier != self.gpt else thinking
+            image = (self.qwen, self.gemini)
+            audio = (self.whisper, self.gemini)
         self.routes = {
-            "classify": (self.gemini,),
-            "plan": (self.gemini, self.gpt),
-            "math": (self.gpt, self.gemini_answer),
-            "explain": (self.gpt, self.gemini_answer),
-            "check": (self.gpt, self.gemini),
-            "repair": (self.gpt, self.gemini),
-            "image": (self.qwen, self.gemini),
-            "audio": (self.gemini, self.whisper),
+            "classify": classify,
+            "plan": thinking,
+            "answer_review": reviews,
+            "math": answers,
+            "explain": answers,
+            "check": geometry,
+            "repair": geometry,
+            "image": image,
+            "audio": audio,
         }
 
-    def _gemini_request(self, model, system_prompt, user_prompt, temperature, json_mode):
+    @staticmethod
+    def _gemini_pair(primary: Model, fallback: Model) -> tuple[Model, Model]:
+        if primary == fallback:
+            name = GEMINI_FLASH if primary.model == GEMINI_FLASH_LITE else GEMINI_FLASH_LITE
+            fallback = Model("Gemini", name)
+        return primary, fallback
+
+    def _gemini_request(self, model, system_prompt, user_prompt, temperature, json_mode, on_usage=None):
         if self._client is None:
             from google import genai
             from google.genai import types
@@ -122,9 +167,17 @@ class LLMClient:
         config = {"system_instruction": system_prompt, "temperature": temperature}
         if json_mode:
             config["response_mime_type"] = "application/json"
-        return self._client.models.generate_content(
+        response = self._client.models.generate_content(
             model=model.model, contents=user_prompt, config=config,
-        ).text
+        )
+        if on_usage and (usage := response.usage_metadata) is not None:
+            on_usage({
+                "input": usage.prompt_token_count,
+                "output": usage.candidates_token_count,
+                "thinking": usage.thoughts_token_count,
+                "total": usage.total_token_count,
+            })
+        return response.text
 
     def _groq_post(self, path, **payload):
         response = httpx.post(
@@ -136,7 +189,7 @@ class LLMClient:
         response.raise_for_status()
         return response.json()
 
-    def _groq_request(self, model, system_prompt, user_prompt, temperature, json_mode, stage):
+    def _groq_request(self, model, system_prompt, user_prompt, temperature, json_mode, stage, on_usage=None):
         if model == self.whisper:
             audio = next(part.inline_data for part in user_prompt if part.inline_data)
             extension = audio.mime_type.split("/")[-1]
@@ -182,28 +235,46 @@ class LLMClient:
         elif json_mode and not is_final_answer:
             payload["reasoning_effort"] = "low"
         result = self._groq_post("chat/completions", json=payload)
+        if on_usage and (usage := result.get("usage")):
+            on_usage({
+                "input": usage.get("prompt_tokens"),
+                "output": usage.get("completion_tokens"),
+                "thinking": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
+                "total": usage.get("total_tokens"),
+            })
         choice = result["choices"][0]
         if choice["finish_reason"] == "length":
             raise ValueError("Đã đạt giới hạn token đầu ra.")
         return choice["message"]["content"]
 
     def request_once(self, model, system_prompt, user_prompt, temperature, *, json_mode=False,
-                     stage=None):
+                     stage=None, on_usage=None):
         """Run exactly one call, shared by production routing and the live evaluation."""
         try:
             if model.provider == "Groq":
                 text = self._groq_request(
-                    model, system_prompt, user_prompt, temperature, json_mode, stage,
+                    model, system_prompt, user_prompt, temperature, json_mode, stage, on_usage,
                 )
             else:
-                text = self._gemini_request(model, system_prompt, user_prompt, temperature, json_mode)
+                text = self._gemini_request(model, system_prompt, user_prompt, temperature, json_mode, on_usage)
             if not text or not text.strip():
                 raise ValueError("LLM trả về nội dung rỗng.")
             if not json_mode:
                 return text.strip()
             if model == self.whisper:
                 return {"content": text.strip(), "clarification": ""}
-            return _parse_object(text)
+            try:
+                return _parse_object(text)
+            except json.JSONDecodeError:
+                plain = text.strip().lstrip("\ufeff").strip()
+                markdown = re.fullmatch(r"```(?:markdown|md)[ \t]*\r?\n(.*?)\r?\n?```", plain, re.I | re.S)
+                if markdown:
+                    plain = markdown[1].strip()
+                if (stage in {"math", "explain"} and plain
+                        and not plain.startswith(("{", "[", '"', "<", "```"))
+                        and not re.search(r'(?m)^\s*\{\s*"', plain)):
+                    return {"content": plain, "checks": [], "_plain_answer": True}
+                raise
         except Exception as exc:
             status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else getattr(exc, "code", None)
             reason = f"HTTP {status}" if status else type(exc).__name__
@@ -215,8 +286,11 @@ class LLMClient:
         budget = _repair_attempts.get() if stage == "repair" else None
         if budget is None:
             budget = [0, 0]
-        limits = (1,) if stage == "classify" else (PRIMARY_ATTEMPTS, FALLBACK_ATTEMPTS)
+        limits = (1, 1) if stage in {"classify", "answer_review"} else (
+            PRIMARY_ATTEMPTS, FALLBACK_ATTEMPTS,
+        )
         plan_feedback = ""
+        plain_answer = None
         for index, (model, limit) in enumerate(
             zip(self.routes[stage], limits)
         ):
@@ -236,7 +310,11 @@ class LLMClient:
                     )
                 except LLMClientError as exc:
                     errors.append(exc)
-                    if exc.status_code in {400, 401, 403, 404, 413, 422}:
+                    if (
+                        exc.rate_limited
+                        or isinstance(exc.__cause__, (httpx.TimeoutException, httpx.NetworkError))
+                        or exc.status_code in {400, 401, 403, 404, 413, 422, 502, 503, 504}
+                    ):
                         budget[index] = limit
                         break
                     if attempt < limit:
@@ -254,9 +332,17 @@ class LLMClient:
                                 + json.dumps(str(exc)[:800], ensure_ascii=False)
                             )
                         continue
+                if json_mode and stage in {"math", "explain"} and result.get("_plain_answer"):
+                    if plain_answer is None:
+                        plain_answer = (model, result)
+                    break
                 _report(model, stage)
                 return result
 
+        if plain_answer:
+            model, result = plain_answer
+            _report(model, stage)
+            return result
         invalid = [error for error in errors if isinstance(error, ValueError)]
         if invalid:
             raise invalid[-1]

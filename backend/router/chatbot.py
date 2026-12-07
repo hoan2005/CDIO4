@@ -22,7 +22,8 @@ logger = logging.getLogger(__name__)
 MEDIA_PROMPTS = {
     "image": (
         "Chép đề toán tiếng Việt trong ảnh và mô tả ký hiệu, tên điểm, "
-        "quan hệ thể hiện rõ trong hình."
+        "quan hệ thể hiện rõ trong hình. Giữ thứ tự các câu, nhãn từng lựa chọn "
+        "A, B, C, D và toàn bộ hàng/cột của bảng số liệu. Xuống dòng giữa các lựa chọn."
     ),
     "audio": "Chép lời nói tiếng Việt trong bản ghi, giữ nguyên số liệu, dấu và công thức.",
 }
@@ -49,7 +50,9 @@ def _run_chat(data: ChatRequest, on_progress=None):
         if data.image or data.audio:
             result = chat_with_media(data)
         else:
-            result = xuly_chatbot.xuly_thongtin(data.message, data.conversation_id)
+            result = xuly_chatbot.xuly_thongtin(
+                data.message, data.conversation_id, response_mode=data.response_mode,
+            )
         if trace.models:
             result["message"]["llm_models"] = trace.models
         return result
@@ -140,7 +143,10 @@ def chat_with_media(data: ChatRequest):
         label = "Nội dung từ ảnh" if stage == "image" else "Nội dung từ bản ghi"
         sections.append(f"{label}:\n{content.strip()}")
 
-    return xuly_chatbot.xuly_thongtin("\n\n".join(filter(None, [question, *sections])), data.conversation_id)
+    return xuly_chatbot.xuly_thongtin(
+        "\n\n".join(filter(None, [question, *sections])), data.conversation_id,
+        response_mode=data.response_mode,
+    )
 
 
 @router_chat.post("/canvas/connect-points")
