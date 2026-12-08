@@ -4,22 +4,23 @@ import base64
 import json
 import os
 import re
-import time
 from collections.abc import Callable
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
 
-PRIMARY_ATTEMPTS = 3
-FALLBACK_ATTEMPTS = 2
+PRIMARY_ATTEMPTS = 2
+FALLBACK_ATTEMPTS = 1
 DEFAULT_COMPLETION_TOKENS = 4096
 ANSWER_COMPLETION_TOKENS = 8192
 GEMINI_FLASH = "gemini-3.8-flash"
 GEMINI_FLASH_LITE = "gemini-3.5-flash-lite"
+GROQ_GPT = "openai/gpt-oss-120b"
+GROQ_QWEN = "qwen/qwen3.8-27b"
 _BACKEND_DIR = Path(__file__).resolve().parents[1]
 
 
@@ -27,6 +28,10 @@ _BACKEND_DIR = Path(__file__).resolve().parents[1]
 class Model:
     provider: str
     model: str
+
+    @property
+    def model_id(self) -> str:
+        return self.model.strip().casefold().removeprefix("models/")
 
 
 class LLMClientError(RuntimeError):
@@ -45,8 +50,25 @@ class LLMTrace:
     models: list[dict]
 
 
+@dataclass
+class _AnswerAttempts:
+    generation: list[int] = field(default_factory=lambda: [0, 0])
+    busy_models: dict[Model, LLMClientError] = field(default_factory=dict)
+
+
 _trace = ContextVar("llm_trace", default=None)
 _repair_attempts = ContextVar("repair_attempts", default=None)
+_answer_attempts = ContextVar("answer_attempts", default=None)
+
+
+@contextmanager
+def answer_attempt_budget():
+    """Share generation limits and overloaded models across revisions of one answer."""
+    token = _answer_attempts.set(_AnswerAttempts())
+    try:
+        yield
+    finally:
+        _answer_attempts.reset(token)
 
 
 @contextmanager
@@ -117,23 +139,31 @@ class LLMClient:
         answer_fallback = self.gemini_backup if answer_primary == self.gemini else self.gemini
         self.gemini_answer = Model("Gemini", os.getenv("GEMINI_ANSWER_MODEL") or answer_fallback.model)
         gemini_review = Model("Gemini", os.getenv("GEMINI_REVIEW_MODEL") or flash_lite)
-        self.gpt = Model("Groq", os.getenv("GROQ_MODEL_GPT", "openai/gpt-oss-120b"))
+        self.gpt = Model("Groq", os.getenv("GROQ_MODEL_GPT") or GROQ_GPT)
         groq_classifier = Model("Groq", os.getenv("GROQ_CLASSIFY_MODEL") or self.gpt.model)
-        self.qwen = Model("Groq", os.getenv("GROQ_MODEL_QWEN", "qwen/qwen3.8-27b"))
+        self.qwen = Model("Groq", os.getenv("GROQ_MODEL_QWEN") or GROQ_QWEN)
         self.whisper = Model("Groq", "whisper-large-v3")
-        thinking = self._gemini_pair(self.gemini, self.gemini_backup)
-        answers = (self.gpt, self.gemini_answer) if self.groq_key else self._gemini_pair(
-            answer_primary, self.gemini_answer,
+        gemini_alternatives = tuple(
+            Model("Gemini", name) for name in (flash_lite, flash, GEMINI_FLASH_LITE, GEMINI_FLASH)
         )
-        reviews = self._gemini_pair(gemini_review, self.gemini)
-        classify = (groq_classifier, thinking[1]) if self.groq_key else thinking
+        thinking = self._distinct_pair(self.gemini, self.gemini_backup, *gemini_alternatives)
+        answers = self._distinct_pair(
+            self.gpt if self.groq_key else answer_primary, self.gemini_answer, *gemini_alternatives,
+        )
+        reviews = self._distinct_pair(gemini_review, self.gemini, *gemini_alternatives)
+        classify = thinking
         geometry = audio = thinking
-        image = (reviews[0], self.qwen) if self.groq_key else reviews
+        vision_alternatives = (Model("Groq", GROQ_QWEN), Model("Groq", "meta-models/muse-spark-open"))
+        image = reviews
+        if self.groq_key:
+            classify = self._distinct_pair(groq_classifier, thinking[1], *gemini_alternatives)
+            image = self._distinct_pair(reviews[0], self.qwen, *vision_alternatives)
         if not (self.api_key or self._client) and self.groq_key:
-            thinking = answers = reviews = geometry = (self.gpt, self.qwen)
-            classify = (groq_classifier, self.gpt) if groq_classifier != self.gpt else thinking
-            image = (self.qwen, self.gemini)
-            audio = (self.whisper, self.gemini)
+            groq_alternatives = (Model("Groq", GROQ_QWEN), Model("Groq", GROQ_GPT))
+            thinking = answers = reviews = geometry = self._distinct_pair(self.gpt, self.qwen, *groq_alternatives)
+            classify = self._distinct_pair(groq_classifier, self.gpt, thinking[1], *groq_alternatives)
+            image = self._distinct_pair(self.qwen, *vision_alternatives)
+            audio = (self.whisper, Model("Groq", "whisper-large-v3-turbo"))
         self.routes = {
             "classify": classify,
             "plan": thinking,
@@ -147,10 +177,8 @@ class LLMClient:
         }
 
     @staticmethod
-    def _gemini_pair(primary: Model, fallback: Model) -> tuple[Model, Model]:
-        if primary == fallback:
-            name = GEMINI_FLASH if primary.model == GEMINI_FLASH_LITE else GEMINI_FLASH_LITE
-            fallback = Model("Gemini", name)
+    def _distinct_pair(primary: Model, *alternatives: Model) -> tuple[Model, Model]:
+        fallback = next(model for model in alternatives if model.model_id != primary.model_id)
         return primary, fallback
 
     def _gemini_request(self, model, system_prompt, user_prompt, temperature, json_mode, on_usage=None):
@@ -190,7 +218,7 @@ class LLMClient:
         return response.json()
 
     def _groq_request(self, model, system_prompt, user_prompt, temperature, json_mode, stage, on_usage=None):
-        if model == self.whisper:
+        if stage == "audio" or model == self.whisper:
             audio = next(part.inline_data for part in user_prompt if part.inline_data)
             extension = audio.mime_type.split("/")[-1]
             return self._groq_post(
@@ -228,7 +256,7 @@ class LLMClient:
             payload["reasoning_format"] = "hidden"
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
-        if model == self.qwen:
+        if model == self.qwen or model.model_id == GROQ_QWEN:
             payload["reasoning_effort"] = "none" if isinstance(user_prompt, list) else "low"
             if isinstance(user_prompt, list):
                 payload["max_completion_tokens"] = 900
@@ -261,7 +289,7 @@ class LLMClient:
                 raise ValueError("LLM trả về nội dung rỗng.")
             if not json_mode:
                 return text.strip()
-            if model == self.whisper:
+            if model.provider == "Groq" and (stage == "audio" or model == self.whisper):
                 return {"content": text.strip(), "clarification": ""}
             try:
                 return _parse_object(text)
@@ -283,7 +311,10 @@ class LLMClient:
     def _generate(self, stage, system_prompt, user_prompt, temperature, *,
                   json_mode, validate=None, groq_system_prompt=None):
         errors = []
+        answer_attempts = _answer_attempts.get() if stage in {"math", "explain", "answer_review"} else None
         budget = _repair_attempts.get() if stage == "repair" else None
+        if answer_attempts is not None and stage != "answer_review":
+            budget = answer_attempts.generation
         if budget is None:
             budget = [0, 0]
         limits = (1, 1) if stage in {"classify", "answer_review"} else (
@@ -291,11 +322,12 @@ class LLMClient:
         )
         plan_feedback = ""
         plain_answer = None
-        for index, (model, limit) in enumerate(
-            zip(self.routes[stage], limits)
-        ):
+        for index, (model, limit) in enumerate(zip(self.routes[stage], limits)):
             key = self.groq_key if model.provider == "Groq" else self.api_key
             if not key and (model.provider == "Groq" or self._client is None):
+                continue
+            if answer_attempts is not None and model in answer_attempts.busy_models:
+                errors.append(answer_attempts.busy_models[model])
                 continue
             prompt = (groq_system_prompt or system_prompt) if model.provider == "Groq" else system_prompt
             while budget[index] < limit:
@@ -310,16 +342,10 @@ class LLMClient:
                     )
                 except LLMClientError as exc:
                     errors.append(exc)
-                    if (
-                        exc.rate_limited
-                        or isinstance(exc.__cause__, (httpx.TimeoutException, httpx.NetworkError))
-                        or exc.status_code in {400, 401, 403, 404, 413, 422, 502, 503, 504}
-                    ):
-                        budget[index] = limit
-                        break
-                    if attempt < limit:
-                        time.sleep(0.4 * attempt)
-                    continue
+                    if answer_attempts is not None and (exc.rate_limited or exc.status_code == 503):
+                        answer_attempts.busy_models[model] = exc
+                    budget[index] = limit
+                    break
                 if validate:
                     try:
                         result = validate(result)
@@ -331,7 +357,8 @@ class LLMClient:
                                 "và trả lại toàn bộ JSON của plan:\n"
                                 + json.dumps(str(exc)[:800], ensure_ascii=False)
                             )
-                        continue
+                            continue
+                        break
                 if json_mode and stage in {"math", "explain"} and result.get("_plain_answer"):
                     if plain_answer is None:
                         plain_answer = (model, result)
@@ -350,6 +377,10 @@ class LLMClient:
             retryable = [error for error in errors if error.status_code not in {400, 401, 403, 404, 413, 422}]
             if retryable and all(error.rate_limited for error in retryable):
                 raise LLMClientError("Các model đang chạm hạn mức.", status_code=429) from errors[-1]
+            if answer_attempts is not None and retryable and all(
+                error.rate_limited or error.status_code == 503 for error in retryable
+            ):
+                raise LLMClientError("Các model AI đang quá tải. Hãy thử lại sau.", status_code=503) from errors[-1]
             raise LLMClientError("Các model chưa xử lý được yêu cầu.") from errors[-1]
         raise LLMClientError("Không có model được cấu hình hoặc đã hết số lần thử.")
 

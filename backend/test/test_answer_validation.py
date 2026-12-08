@@ -79,6 +79,51 @@ class MathValidatorTests(unittest.TestCase):
         self.assertEqual(reports[3]["status"], "failed")
         self.assertEqual(reports[-1]["status"], "unchecked")
 
+    def test_trig_calculus_checks_link_display_math_to_calculator_notation(self):
+        content = r"""
+Xét $f(x)=2\cos x+x$.
+$$
+\begin{aligned}
+f(0)&=2\cos(0)+0=2,\\
+f\left(\dfrac{\pi}{2}\right)&=2\cdot\cos\left(\frac{\pi}{2}\right)+\frac{\pi}{2}=\frac{\pi}{2}.
+\end{aligned}
+$$
+Ta có \(f′(x)=-2\sin x+1\) và $\sin\frac{\pi}{6}=\frac12$.
+Tại điểm tới hạn, $f(\pi/6)=\sqrt{3}+\dfrac{\pi}{6}$.
+"""
+        checks = [
+            claim(r"\sin\frac{\pi}{6}=\frac12", "identity", left=r"\sin\frac{\pi}{6}", right="1/2"),
+            claim(r"f(0)=2\*cos(0)+0=2", "identity", left="2*cos(0)+0", right="2"),
+            claim(r"f(\frac{\pi}{2})=2*cos(\frac{\pi}{2})+\frac{\pi}{2}=\frac{\pi}{2}",
+                  "identity", left="2*cos(pi/2)+pi/2", right="pi/2"),
+            claim(r"f'(x) = -2\sin x + 1", "identity", left="-2*sin(x)+1", right="-2*sin(x)+1"),
+            claim(r"f\left(\frac{\pi}{6}\right)=\sqrt{3}+\frac{\pi}{6}",
+                  "function_value", expression=r"2\cos x+x", at=r"\frac{\pi}{6}", expected="sqrt(3)+pi/6"),
+        ]
+        reports = validate_claims(content, checks)
+        self.assertEqual([report["status"] for report in reports], ["verified"] * 5, reports)
+        self.assertEqual([report["type"] for report in reports],
+                         ["identity", "function_value", "function_value", "derivative", "function_value"])
+        escaped = content.replace(r"\sin", r"\\sin").replace(r"\frac", r"\\frac")
+        self.assertEqual([report["status"] for report in validate_claims(escaped, checks)], ["verified"] * 5)
+
+        altered = content.replace(r"f′(x)=-2\sin x+1", r"f′(x)=2\sin x+1")
+        self.assertEqual(validate_claims(altered, checks)[3]["status"], "unchecked")
+        bad_derivative = {**checks[3], "claim": "f'(x)=2*sin(x)+1"}
+        self.assertEqual(validate_claims(altered, [bad_derivative])[0]["status"], "failed")
+        self.assertEqual(validate_claims(altered.replace(r"$f(x)=2\cos x+x$", "hàm số"),
+                                         [bad_derivative])[0]["status"], "unchecked")
+
+        wrong_value = claim(r"$f(\pi/6)=\sqrt{2}+\pi/6$", "function_value",
+                            expression="2*cos(x)+x", at="pi/6", expected=r"$\sqrt{3}+\pi/6$")
+        self.assertEqual(validate_claims(wrong_value["claim"], [wrong_value])[0]["status"], "unchecked")
+        self.assertEqual(validate_claims(r"$f(0)=2.1$", [checks[1]])[0]["status"], "unchecked")
+        short_check = claim("f(0)=2", "function_value", expression="2*cos(x)+x", at="0", expected="2")
+        self.assertEqual(validate_claims("f(0)=20", [short_check])[0]["status"], "unchecked")
+        self.assertEqual(validate_claims(content, [short_check])[0]["status"], "verified")
+        wrong_step = content.replace(r"2\cos(0)+0=2", r"2\cos(0)+1=2")
+        self.assertEqual(validate_claims(wrong_step, [short_check])[0]["status"], "failed")
+
     def test_unchecked_reports_identify_the_requested_check_and_reason(self):
         reports = validate_claims("Lời giải", [
             claim("Lời giải", "identity", left="x.real", right="x"),
@@ -142,6 +187,36 @@ $$
             claim(r"S_{tp} = 31\,\mathrm{m}^2", "identity", left="7+24", right="31"),
         ]
         self.assertEqual([item["status"] for item in validate_claims(content, checks)], ["unchecked"] * 3)
+
+    def test_cycle_totals_match_checks_that_skip_the_sum_of_edge_names(self):
+        content = r"""
+$S_1=AB+BC+CD+DA=10+12+14+9=45$.
+\[
+\begin{aligned}
+S_{2} &= AB+BD+DC+CA\\
+      &= 10+11+14+11\\
+      &= 46.
+\end{aligned}
+\]
+$$S_3=AC+CB+BD+DA=11+12+11+9=43$$
+"""
+        checks = [
+            claim("$S_1=10+12+14+9=45$", "identity", left="10+12+14+9", right="45"),
+            claim("$S_{2}=10+11+14+11=46$", "identity", left="10+11+14+11", right="46"),
+            claim("$S_3=11+12+11+9=43$", "identity", left="11+12+11+9", right="43"),
+        ]
+        reports = validate_claims(content, checks)
+        self.assertEqual([item["status"] for item in reports], ["verified"] * 3, reports)
+        bare_aligned = content.replace(r"\[", "").replace(r"\]", "")
+        unicode_subscript = {**checks[1], "claim": "$S₂=10+11+14+11=46$"}
+        self.assertEqual(validate_claims(bare_aligned, [unicode_subscript])[0]["status"], "verified")
+
+        wrong_label = {**checks[0], "claim": "$S_2=10+12+14+9=45$"}
+        self.assertEqual(validate_claims(content, [wrong_label])[0]["status"], "unchecked")
+        wrong_end = content.replace("11+12+11+9=43", "11+12+11+9=430")
+        self.assertEqual(validate_claims(wrong_end, [checks[2]])[0]["status"], "unchecked")
+        wrong_step = content.replace("11+12+11+9=43", "11+12+11+8=11+12+11+9=43")
+        self.assertEqual(validate_claims(wrong_step, [checks[2]])[0]["status"], "failed")
 
     def test_probability_checks_link_the_formula_when_the_prose_differs(self):
         content = (

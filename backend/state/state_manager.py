@@ -1,6 +1,7 @@
 
 # backend/state/state_manager.py
 
+from contextlib import contextmanager
 from copy import deepcopy
 from threading import RLock
 from typing import Any, Dict, List, Optional
@@ -60,6 +61,23 @@ class StateManager:
                 )
 
             return deepcopy(self._states[conversation_id])
+
+    @contextmanager
+    def canvas_transaction(self, conversation_id: str):
+        """Discard a group of canvas changes unless the caller commits it."""
+        with self._lock:
+            original = deepcopy(self._get_internal_state(conversation_id))
+            committed = False
+
+            def commit():
+                nonlocal committed
+                committed = True
+
+            try:
+                yield commit
+            finally:
+                if not committed:
+                    self._states[conversation_id] = original
 
     def _get_internal_state(self, conversation_id: str) -> dict:
         """Chỉ gọi bên trong StateManager."""

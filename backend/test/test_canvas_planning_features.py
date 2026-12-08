@@ -1,3 +1,4 @@
+import json
 import math
 import re
 import unittest
@@ -21,6 +22,13 @@ from orchestrator.prompt import ORCHESTRATOR_SYSTEM_PROMPT
 from controller.final_answer_prompt import FINAL_ANSWER_SYSTEM_PROMPT
 from state.state_manager import StateManager
 from test_chat_response_strategy import review_result
+
+
+PYRAMID_QUIZ = (
+    "Cho hình chóp S.ABCD có đáy ABCD là hình chữ nhật và SA⊥(ABCD). "
+    "Mặt phẳng nào sau đây vuông góc với mặt phẳng (ABCD)?A.(SAB).B.(SBC).C.(SCD).D.(SBD)."
+)
+PYRAMID_ANSWER = "Chọn A. Vì (SAB) chứa SA và SA vuông góc với (ABCD)."
 
 
 class CanvasPlanningFeatureTests(unittest.TestCase):
@@ -55,7 +63,7 @@ class CanvasPlanningFeatureTests(unittest.TestCase):
         for actual, expected in zip(recomputed["H"], [-2, 3, 3]):
             self.assertAlmostEqual(actual, expected)
 
-    def test_quiz_uses_full_question_without_unsolicited_histograms(self):
+    def test_quiz_keeps_full_question_alongside_a_valid_drawing(self):
         question = (
             "Câu 1. Nguyên hàm của e^x là: A. x B. e^x+C C. 0 D. 1.\n"
             "Câu 2. Theo hình vẽ bên, chọn thể tích đúng: A. công thức 1 B. công thức 2 C. công thức 3 D. công thức 4.\n"
@@ -70,15 +78,124 @@ class CanvasPlanningFeatureTests(unittest.TestCase):
             {"skills": ["statistics", "calculus"]}, proposal,
         ]):
             plan = Orchestrator(xuly_chatbot.llm_client).create_plan(question)
-        self.assertFalse(plan["needs_visual"])
-        self.assertEqual([task["operation"] for task in plan["tasks"]], ["answer"])
-        self.assertEqual(plan["tasks"][0]["input"], {"question": question})
+        self.assertTrue(plan["needs_visual"])
+        self.assertEqual([task["operation"] for task in plan["tasks"]], ["draw_histogram", "answer"])
+        self.assertEqual(plan["tasks"][-1]["input"], {"question": question})
         with patch.object(xuly_chatbot.llm_client, "generate_json", side_effect=[
             {"skills": ["statistics"]},
             {**proposal, "tasks": [proposal["tasks"][0]]},
         ]):
             plan = Orchestrator(xuly_chatbot.llm_client).create_plan(question + "\nVẽ thêm biểu đồ histogram cho Câu 3.")
         self.assertIn("draw_histogram", [task["operation"] for task in plan["tasks"]])
+
+    def test_pyramid_multiple_choice_answers_when_drawing_plan_is_invalid(self):
+        question = PYRAMID_QUIZ + "\nHãy vẽ hình minh họa."
+        invalid_plan = {"ambiguous": True, "needs_visual": True, "tasks": [
+            {"id": "task_6", "operation": "draw_pyramid", "input": {"base_order": ["A", "B", "C", "D"]}},
+        ]}
+        with self.assertRaisesRegex(PlanValidationError, "task_6: vertices phải là list không rỗng"):
+            validate_plan(invalid_plan)
+
+        conversation_id = str(uuid4())
+        self.addCleanup(xuly_chatbot.state_manager.delete_conversation, conversation_id)
+        with (
+            patch.object(xuly_chatbot.llm_client, "request_once", side_effect=[
+                {"skills": ["pyramid"]}, invalid_plan,
+                {"content": PYRAMID_ANSWER, "checks": []},
+                review_result(final_formula="passed"),
+            ]) as calls,
+            patch("builtins.print"),
+        ):
+            response = xuly_chatbot.xuly_thongtin(question, conversation_id)
+
+        self.assertTrue(response["success"], response["message"]["content"])
+        self.assertIn("Chọn A", response["message"]["content"])
+        self.assertEqual(response["canvas"]["add"], [])
+        self.assertEqual([call.kwargs["stage"] for call in calls.call_args_list],
+                         ["classify", "plan", "math", "answer_review"])
+        payload = json.loads(calls.call_args_list[2].args[2].rsplit("\n", 1)[1])
+        self.assertEqual(payload["answer_questions"], [question])
+
+    def test_multiple_choice_answers_when_geometry_validation_fails(self):
+        invalid_geometry = {"tasks": [{
+            "operation": "draw_point", "input": {"name": "S", "coordinates": {"S": [0, 2, 3, 4]}},
+        }]}
+        conversation_id = str(uuid4())
+        self.addCleanup(xuly_chatbot.state_manager.delete_conversation, conversation_id)
+        with (
+            patch.object(xuly_chatbot.llm_client, "request_once", side_effect=[
+                {"skills": ["pyramid"]}, invalid_geometry,
+                {"content": PYRAMID_ANSWER, "checks": []}, review_result(final_formula="passed"),
+            ]) as calls,
+            patch.object(xuly_chatbot.execution_controller, "run") as draw,
+            patch("builtins.print"),
+        ):
+            response = xuly_chatbot.xuly_thongtin(PYRAMID_QUIZ, conversation_id)
+
+        draw.assert_not_called()
+        self.assertTrue(response["success"])
+        self.assertEqual(response["message"]["content"], PYRAMID_ANSWER)
+        self.assertEqual(response["canvas"]["add"], [])
+        self.assertEqual(calls.call_args_list[2].kwargs["stage"], "math")
+
+    def test_pyramid_multiple_choice_draws_and_answers_when_valid(self):
+        task = {"operation": "draw_pyramid", "input": {
+            "vertices": ["S", "A", "B", "C", "D"],
+            "base_order": ["A", "B", "C", "D"],
+            "coordinates": {"A": [0, 0, 0], "B": [3, 0, 0], "C": [3, 2, 0], "D": [0, 2, 0], "S": [0, 0, 2]},
+        }}
+        conversation_id = str(uuid4())
+        self.addCleanup(xuly_chatbot.state_manager.delete_conversation, conversation_id)
+        with (
+            patch.object(xuly_chatbot.llm_client, "request_once", side_effect=[
+                {"skills": ["pyramid"]}, {"visual_dimension": "3d", "tasks": [task]},
+                {"content": PYRAMID_ANSWER, "checks": []}, review_result(final_formula="passed"),
+            ]) as calls,
+            patch("builtins.print"),
+        ):
+            response = xuly_chatbot.xuly_thongtin(PYRAMID_QUIZ, conversation_id)
+
+        self.assertTrue(response["success"])
+        self.assertEqual(response["message"]["content"], PYRAMID_ANSWER)
+        pyramid, = response["canvas"]["add"]
+        self.assertEqual(pyramid["kind"], "pyramid")
+        self.assertIn(pyramid["id"], xuly_chatbot.state_manager.get_state(conversation_id)["canvas_objects"])
+        self.assertEqual(calls.call_args_list[2].kwargs["stage"], "explain")
+
+    def test_multiple_choice_discards_partial_drawing_when_execution_fails(self):
+        tasks = [
+            {"operation": "draw_point", "input": {"name": "S", "coordinates": {"S": [0, 0, 2]}}},
+            {"operation": "draw_plane", "input": {"coefficients": [0, 0, 1, 0]}},
+        ]
+        for question in (PYRAMID_QUIZ, "Vẽ điểm S và mặt phẳng đáy (ABCD)."):
+            with self.subTest(question=question):
+                conversation_id = str(uuid4())
+                self.addCleanup(xuly_chatbot.state_manager.delete_conversation, conversation_id)
+                existing = {"id": "point_T", "kind": "point", "label": "T", "position": [1, 2, 3]}
+                xuly_chatbot.state_manager.add_object(conversation_id, existing)
+                with (
+                    patch.object(xuly_chatbot.llm_client, "request_once", side_effect=[
+                        {"skills": ["pyramid"]}, {"visual_dimension": "3d", "tasks": tasks},
+                        {"content": PYRAMID_ANSWER, "checks": []}, review_result(final_formula="passed"),
+                    ]) as calls,
+                    patch.dict(xuly_chatbot.execution_controller.drawing_handlers, {
+                        "draw_plane": Mock(side_effect=ValueError("Không thể dựng mặt phẳng")),
+                    }),
+                    patch("builtins.print"),
+                ):
+                    response = xuly_chatbot.xuly_thongtin(question, conversation_id)
+
+                if question == PYRAMID_QUIZ:
+                    self.assertTrue(response["success"])
+                    self.assertEqual(response["message"]["content"], PYRAMID_ANSWER)
+                    self.assertEqual(response["canvas"]["add"], [])
+                    objects = xuly_chatbot.state_manager.get_state(conversation_id)["canvas_objects"]
+                    self.assertEqual(objects, {"point_T": existing})
+                    self.assertEqual(calls.call_args_list[2].kwargs["stage"], "math")
+                else:
+                    self.assertFalse(response["success"])
+                    self.assertIn("Không thể dựng mặt phẳng", response["errors"])
+                    self.assertEqual(calls.call_count, 2)
 
     def test_draw_line_distinguishes_infinite_lines_from_segments(self):
         line_input = {

@@ -27,6 +27,48 @@ class SchoolAnswerChecksTests(unittest.TestCase):
         self.verify("inequality", {**data, "solution": correct}, "verified")
         self.verify("inequality", {**data, "solution": wrong}, "failed")
 
+    def test_logarithmic_inequality_checks_full_interval_and_matches_rendered_result(self):
+        content = r"Điều kiện $x>1$. Tập nghiệm là $\left(1;9\right)$."
+        check = {
+            "claim": r"Tập nghiệm của bất phương trình $\log_2(x-1)<3$ là $(1,9)$.",
+            "type": "inequality",
+            "input": {"left": "log(x-1,2)", "operator": "<", "right": 3,
+                      "solution": {"intervals": [interval(1, 9)]}},
+        }
+        self.assertEqual(validate_claims(content, [check])[0]["status"], "verified")
+        self.assertEqual(validate_claims(content.replace("1;9", "1;7"), [check])[0]["status"], "unchecked")
+        check["claim"] = "$(1,7)$"
+        self.assertEqual(validate_claims("Tập nghiệm là $(1;7)$.", [check])[0]["status"], "unchecked")
+        check["input"]["solution"] = {"intervals": [interval(1, 7)]}
+        self.assertEqual(validate_claims("Tập nghiệm là $(1;7)$.", [check])[0]["status"], "failed")
+
+    def test_logarithmic_inequality_preserves_domain_and_reverses_for_decreasing_base(self):
+        data = {"left": "log(x-1,1/2)", "operator": ">", "right": -3}
+        self.verify("inequality", {**data, "solution": {"intervals": [interval(1, 9)]}}, "verified")
+        self.verify("inequality", {**data, "solution": {"intervals": [interval(None, 9)]}}, "failed")
+        reverse = {"left": 3, "operator": ">", "right": "log(x-1)/log(2)"}
+        self.verify("inequality", {**reverse, "solution": {"intervals": [interval(1, 9)]}}, "verified")
+
+    def test_horizontal_asymptote_uses_rational_function_or_point_on_asymptote(self):
+        check = {"claim": r"$y=\frac{1}{2}$", "type": "horizontal_asymptote",
+                 "input": {"expression": "(x-1)/(2*x+2)", "expected": "1/2"}}
+        self.assertEqual(validate_claims(r"Tiệm cận ngang là $y=\dfrac{1}{2}$.", [check])[0]["status"], "verified")
+        self.verify("horizontal_asymptote", {"point_on_asymptote": [0, "1/2"], "expected": "1/2"}, "verified")
+        self.verify("horizontal_asymptote", {"point_on_asymptote": [0, "1/2"], "expected": "-1/2"}, "failed")
+        self.verify("horizontal_asymptote", {"expression": "1/x", "expected": 0}, "verified")
+        self.verify("horizontal_asymptote", {"expression": "x^2/(x+1)", "expected": 0}, "failed")
+
+    def test_plane_normal_checks_nonzero_proportional_vectors_and_matches_rendered_tuple(self):
+        content = r"Do đó $\vec{n}=(1,-3,-1)$."
+        check = {"claim": r"$\vec{n}_2=(1;-3;-1)$ là vectơ pháp tuyến của $(P)$.",
+                 "type": "plane_normal", "input": {"expression": "x-3*y-z+8", "vector": [1, -3, -1]}}
+        self.assertEqual(validate_claims(content, [check])[0]["status"], "verified")
+        for vector, status in (([-2, 6, 2], "verified"), ([1, -3, 8], "failed"), ([0, 0, 0], "failed")):
+            with self.subTest(vector=vector):
+                self.verify("plane_normal", {"expression": "x-3*y-z+8", "vector": vector}, status)
+        check["input"]["vector"] = [-2, 6, 2]
+        self.assertEqual(validate_claims(content, [check])[0]["status"], "unchecked")
+
     def test_radical_equation_rejects_extraneous_root(self):
         data = {"radicand": "x+1", "other": "x-1"}
         self.verify("radical_equation", {**data, "solution": {"points": [3]}}, "verified")

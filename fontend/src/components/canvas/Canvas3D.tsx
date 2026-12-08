@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ComponentRef, type RefObject } from 'react'
+import { Component, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode, type RefObject } from 'react'
 import { measurementLabels } from '@/utils/measurementLabels'
 import { geometryGuides, guideKey } from '@/utils/geometryGuides'
 import { Canvas, events, useFrame, useThree, type EventManager } from '@react-three/fiber'
@@ -34,6 +34,7 @@ const prioritizePointHits: NonNullable<EventManager<HTMLElement>['filter']> = hi
 
 interface Canvas3DProps {
   objects: CanvasObjectWithMeta[]
+  onSwitchTo2D: () => void
   showAxes?: boolean
   showGrid?: boolean
   onObjectSelect?: (id: string | null, x?: number, y?: number) => void
@@ -42,6 +43,42 @@ interface Canvas3DProps {
   onRemoveObject?: (id: string, message?: string) => void
   onSendMessage?: (message: string) => void
   onConnectPoints?: (start: string, end: string) => void
+}
+
+function Canvas3DStatus({ message, onSwitchTo2D }: { message: string; onSwitchTo2D: () => void }) {
+  return (
+    <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-slate-50 p-4 text-center">
+      <p role="status" className="text-sm text-slate-700">{message}</p>
+      <button
+        type="button"
+        onClick={onSwitchTo2D}
+        className="rounded-md border border-slate-300 bg-white px-3 py-2 text-sm font-medium text-slate-700"
+      >
+        Quay về 2D
+      </button>
+    </div>
+  )
+}
+
+class Canvas3DErrorBoundary extends Component<
+  { children: ReactNode; onSwitchTo2D: () => void },
+  { error: Error | null }
+> {
+  state = { error: null as Error | null }
+
+  static getDerivedStateFromError(error: Error) {
+    return { error }
+  }
+
+  render() {
+    const { error } = this.state
+    if (!error) return this.props.children
+
+    const message = /WebGL/i.test(error.message)
+      ? 'Trình duyệt chưa khởi tạo được WebGL để hiển thị hình 3D.'
+      : 'Đã xảy ra lỗi khi hiển thị hình 3D.'
+    return <Canvas3DStatus message={message} onSwitchTo2D={this.props.onSwitchTo2D} />
+  }
 }
 
 type P3 = [number, number, number]
@@ -502,8 +539,17 @@ function RenderObject({ item, selected, onSelect, onRemove, lineExtensionLength,
   return null
 }
 
-export default function Canvas3D({
+export default function Canvas3D(props: Canvas3DProps) {
+  return (
+    <Canvas3DErrorBoundary onSwitchTo2D={props.onSwitchTo2D}>
+      <Canvas3DView {...props} />
+    </Canvas3DErrorBoundary>
+  )
+}
+
+function Canvas3DView({
   objects,
+  onSwitchTo2D,
   showAxes = true,
   showGrid = true,
   onObjectSelect,
@@ -515,9 +561,28 @@ export default function Canvas3D({
   const [localSelection, setLocalSelection] = useState<string | null>(null)
   const [selectedStartPoint, setSelectedStartPoint] = useState<CanvasPointTarget | null>(null)
   const [hoverTarget, setHoverTarget] = useState<CanvasPointTarget | null>(null)
+  const [contextLost, setContextLost] = useState(false)
+  const canvasRef = useRef<HTMLCanvasElement>(null)
   const lastPointPress = useRef<{ name: string; time: number } | null>(null)
   const controlsRef = useRef<ComponentRef<typeof OrbitControls>>(null)
   const activeSelectedId = selectedObjectId !== undefined ? selectedObjectId : localSelection
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+
+    const handleContextLost = (event: Event) => {
+      event.preventDefault()
+      setContextLost(true)
+    }
+    const handleContextRestored = () => setContextLost(false)
+    canvas.addEventListener('webglcontextlost', handleContextLost)
+    canvas.addEventListener('webglcontextrestored', handleContextRestored)
+    return () => {
+      canvas.removeEventListener('webglcontextlost', handleContextLost)
+      canvas.removeEventListener('webglcontextrestored', handleContextRestored)
+    }
+  }, [])
+
   const objects3D = useMemo(() => objects.filter(item => item.visible && item.object.dimension === '3d'), [objects])
   const guides = useMemo(() => {
     const drawnEdges = new Set<string>()
@@ -634,8 +699,8 @@ export default function Canvas3D({
     onObjectSelect?.(null)
   }
 
-  return <div style={{width:'100%', height:'100%', position:'relative'}}>
-    <Canvas events={vertexEvents} camera={CAMERA_SETUP} onPointerMissed={clearSelection}>
+  return <div style={{width:'100%', height:'100%', position:'relative', background:'#F8FAFC'}}>
+    <Canvas ref={canvasRef} events={vertexEvents} camera={CAMERA_SETUP} onPointerMissed={clearSelection}>
       <color attach="background" args={['#F8FAFC']}/>
       <ambientLight intensity={0.8}/>
       <directionalLight position={[5,8,5]} intensity={1}/>
@@ -727,6 +792,7 @@ export default function Canvas3D({
       <OrbitControls ref={controlsRef} makeDefault/>
       <FitCamera center={view.center} radius={view.radius} controlsRef={controlsRef}/>
     </Canvas>
+    {contextLost && <Canvas3DStatus message="Kết nối đồ họa 3D bị gián đoạn." onSwitchTo2D={onSwitchTo2D} />}
     {!selectedStartPoint && pointTargets.length > 0 && (
       <div style={{
         position: 'absolute',

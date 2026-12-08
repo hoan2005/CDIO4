@@ -5,7 +5,9 @@ from tempfile import TemporaryDirectory
 from uuid import uuid4
 from unittest.mock import patch
 
+import httpx
 from fastapi.testclient import TestClient
+from google.genai import types
 
 from controller import xuly_chatbot
 from main import app
@@ -15,23 +17,26 @@ from test_chat_response_strategy import review_result
 
 class LLMRoutingTests(unittest.TestCase):
     def setUp(self):
-        self.client = LLMClient(api_key="test-gemini")
-        self.client.groq_key = "test-groq"
+        with patch.dict("os.environ", {"GROQ_API_KEY": "test-groq"}, clear=True), patch(
+            "orchestrator.llm_client.load_dotenv",
+        ):
+            self.client = LLMClient(api_key="test-gemini")
 
-    def test_transient_error_can_retry_on_each_model(self):
-        models = self.client.routes["math"]
-        errors = [LLMClientError("transient", status_code=500)] * 4
-        with patch.object(self.client, "request_once", side_effect=[*errors, "x = 2"]) as call:
-            with patch("orchestrator.llm_client.time.sleep"), trace_llm() as trace:
+    def test_records_only_successful_fallback_in_trace(self):
+        primary, fallback = self.client.routes["math"]
+        with patch.object(self.client, "request_once", side_effect=[
+            LLMClientError("server error", status_code=500), "x = 2",
+        ]) as call:
+            with trace_llm() as trace:
                 self.assertEqual(self.client.generate_text("system", "user"), "x = 2")
-        self.assertEqual([c.args[0] for c in call.call_args_list], [models[0]] * 3 + [models[1]] * 2)
+        self.assertEqual([c.args[0] for c in call.call_args_list], [primary, fallback])
         self.assertEqual(trace.models, [
-            {"stage": "math", "provider": models[1].provider, "model": models[1].model},
+            {"stage": "math", "provider": fallback.provider, "model": fallback.model},
         ])
 
     def test_all_quota_errors_return_429(self):
         with patch.object(self.client, "request_once", side_effect=LLMClientError("quota", status_code=429)) as call:
-            with patch("orchestrator.llm_client.time.sleep"), self.assertRaises(LLMClientError) as raised:
+            with self.assertRaises(LLMClientError) as raised:
                 self.client.generate_text("system", "user")
         self.assertEqual(call.call_count, 2)
         self.assertTrue(raised.exception.rate_limited)
@@ -87,20 +92,62 @@ class LLMRoutingTests(unittest.TestCase):
             ):
                 self.client.request_once(self.client.gemini, "system", "user", 0, json_mode=True, stage=stage)
 
-    def test_every_stage_switches_models_immediately_on_overload(self):
+    def test_every_stage_switches_models_immediately_on_api_failure(self):
         for stage, models in self.client.routes.items():
-            for status_code in (429, 503):
+            for status_code in (None, 429, 500, 503):
                 with (
                     self.subTest(stage=stage, status_code=status_code),
                     patch.object(self.client, "request_once", side_effect=[
-                        LLMClientError("busy", status_code=status_code), {"ok": True},
+                        LLMClientError("request failed", status_code=status_code), {"ok": True},
                     ]) as call,
-                    patch("orchestrator.llm_client.time.sleep") as sleep,
                 ):
                     self.assertEqual(self.client.generate_json("system", "user", stage=stage), {"ok": True})
-                    self.assertNotEqual(*models)
+                    self.assertNotEqual(models[0].model_id, models[1].model_id)
                     self.assertEqual([item.args[0] for item in call.call_args_list], list(models))
-                    sleep.assert_not_called()
+
+    def test_duplicate_model_configuration_uses_distinct_fallbacks(self):
+        same = "duplicate-model"
+        config = {
+            "GEMINI_MODEL": same,
+            "GEMINI_FLASH": same,
+            "GEMINI_FLASH_LITE": same,
+            "GEMINI_FALLBACK_MODEL": f"models/{same}",
+            "GEMINI_ANSWER_PRIMARY_MODEL": same,
+            "GEMINI_ANSWER_MODEL": same,
+            "GEMINI_REVIEW_MODEL": same,
+            "GROQ_MODEL_GPT": same,
+            "GROQ_MODEL_QWEN": same,
+        }
+        for gemini_key, groq_key in (("test-gemini", ""), ("test-gemini", "test-groq"), ("", "test-groq")):
+            with (
+                self.subTest(gemini=bool(gemini_key), groq=bool(groq_key)),
+                patch.dict("os.environ", {**config, "GROQ_API_KEY": groq_key}, clear=True),
+                patch("orchestrator.llm_client.load_dotenv"),
+            ):
+                client = LLMClient(api_key=gemini_key)
+                for stage, (primary, fallback) in client.routes.items():
+                    with self.subTest(stage=stage):
+                        self.assertNotEqual(primary.model_id, fallback.model_id)
+                        if not gemini_key:
+                            self.assertEqual((primary.provider, fallback.provider), ("Groq", "Groq"))
+
+    def test_groq_only_audio_falls_back_to_second_transcription_model(self):
+        with patch.dict("os.environ", {"GROQ_API_KEY": "test-groq"}, clear=True), patch(
+            "orchestrator.llm_client.load_dotenv",
+        ):
+            client = LLMClient()
+        audio = types.Part.from_bytes(data=b"audio", mime_type="audio/wav")
+        response = httpx.Response(503, request=httpx.Request("POST", "https://api.groq.com"))
+        error = httpx.HTTPStatusError("busy", request=response.request, response=response)
+        with patch.object(client, "_groq_post", side_effect=[
+            error, {"text": "Tính x."},
+        ]) as post:
+            result = client.generate_json("system", [audio], stage="audio")
+        self.assertEqual(result, {"content": "Tính x.", "clarification": ""})
+        self.assertEqual([call.args[0] for call in post.call_args_list], ["audio/transcriptions"] * 2)
+        self.assertEqual([call.kwargs["data"]["model"] for call in post.call_args_list], [
+            "whisper-large-v3", "whisper-large-v3-turbo",
+        ])
 
     def test_flash_38_can_be_primary_with_a_distinct_flash_lite_backup(self):
         with patch.dict("os.environ", {
@@ -154,12 +201,52 @@ class LLMRoutingTests(unittest.TestCase):
         primary, fallback = self.client.routes["repair"]
         with patch.object(self.client, "request_once", return_value={"success": True}) as call:
             with repair_attempt_budget():
-                for _ in range(5):
+                for _ in range(3):
                     self.client.generate_json("system", "proposal", stage="repair")
                 with self.assertRaises(LLMClientError):
                     self.client.generate_json("system", "proposal", stage="repair")
             self.client.generate_json("system", "new solve", stage="repair")
-        self.assertEqual([c.args[0] for c in call.call_args_list], [primary] * 3 + [fallback] * 2 + [primary])
+        self.assertEqual([c.args[0] for c in call.call_args_list], [primary, primary, fallback, primary])
+
+    def test_answer_revisions_share_generation_attempts(self):
+        primary, fallback = self.client.routes["math"]
+        reviewer = self.client.routes["answer_review"][0]
+        first = {"content": "Đáp án A.", "checks": []}
+        revised = {"content": "Đáp án B.", "checks": []}
+        with (
+            patch.object(xuly_chatbot, "llm_client", self.client),
+            patch.object(self.client, "request_once", side_effect=[
+                first, review_result(final_formula="failed"), {}, revised,
+                review_result(final_formula="passed"),
+            ]) as call,
+        ):
+            content, report = xuly_chatbot._generate_final_answer("Đề trắc nghiệm", False, review=True)
+
+        self.assertEqual(content, revised["content"])
+        self.assertEqual((report["status"], report["attempts"]), ("reviewed", 2))
+        self.assertEqual([c.args[0] for c in call.call_args_list], [
+            primary, reviewer, primary, fallback, reviewer,
+        ])
+
+    def test_busy_model_is_skipped_across_review_and_revision(self):
+        primary, fallback = self.client.routes["math"]
+        self.client.routes["answer_review"] = (primary, fallback)
+        draft = {"content": "Đáp án A.", "checks": []}
+        with (
+            patch.object(xuly_chatbot, "llm_client", self.client),
+            patch.object(self.client, "request_once", side_effect=[
+                draft, LLMClientError("quota", status_code=429), review_result(final_formula="failed"),
+                LLMClientError("busy", status_code=503), {"content": "Đáp án B."},
+            ]) as call,
+        ):
+            content, report = xuly_chatbot._generate_final_answer("Đề trắc nghiệm", False, review=True)
+            next_content, _ = xuly_chatbot._generate_final_answer("Đề mới", False)
+
+        self.assertIn("thử lại sau", content)
+        self.assertEqual(report["status"], "unavailable")
+        self.assertEqual(report["review"][0]["status"], "failed")
+        self.assertEqual(next_content, "Đáp án B.")
+        self.assertEqual([c.args[0] for c in call.call_args_list], [primary, primary, fallback, fallback, primary])
 
     def test_stream_reports_retry_and_uses_only_successful_models_in_reply(self):
         conversation_id = str(uuid4())
@@ -170,7 +257,7 @@ class LLMRoutingTests(unittest.TestCase):
         with patch.object(xuly_chatbot, "llm_client", self.client):
             with patch.object(
                 self.client, "request_once",
-                side_effect=[{"skills": []}] + [invalid_plan] * 3 + [
+                side_effect=[{"skills": []}] + [invalid_plan] * 2 + [
                     plan, {"content": "Kết quả là $x=2$.", "checks": []},
                     review_result(final_formula="passed"),
                 ],
@@ -180,8 +267,8 @@ class LLMRoutingTests(unittest.TestCase):
         events = [json.loads(line) for line in response.text.splitlines()]
         progress = [event["data"] for event in events if event["type"] == "progress"]
         self.assertEqual([(item["stage"], item["attempt"], item["limit"]) for item in progress], [
-            ("classify", 1, 1), ("plan", 1, 3), ("plan", 2, 3), ("plan", 3, 3),
-            ("plan", 1, 2), ("math", 1, 3), ("answer_review", 1, 1),
+            ("classify", 1, 1), ("plan", 1, 2), ("plan", 2, 2),
+            ("plan", 1, 1), ("math", 1, 2), ("answer_review", 1, 1),
         ])
         self.assertIn("Operation 'nonsense' chưa được hỗ trợ", call.call_args_list[2].args[2])
         self.assertEqual(events[-1]["type"], "result")

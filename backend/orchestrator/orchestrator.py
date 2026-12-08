@@ -65,13 +65,8 @@ ANSWER_REQUEST_PATTERN = re.compile(
     re.IGNORECASE,
 )
 COMPUTE_REQUEST_PATTERN = re.compile(r"\b(?:tính(?!\s+chất\b)|rút gọn|calculate|compute)\b", re.IGNORECASE)
-_CHOICE_MARKER = re.compile(r"(?<![\w])([A-D])[.)](?=\s|[\w$\\]|$)")
+_CHOICE_MARKER = re.compile(r"(?<!\w)([A-D])[.)]")
 _QUIZ_CUE = re.compile(r"\b(?:câu\s+\d+|trắc nghiệm|chọn đáp án|(?:phát biểu|khẳng định|công thức) nào)\b", re.I)
-_CANVAS_REQUEST = re.compile(
-    r"(?:^\s*|[.!?:;]\s*|\b(?:hãy|vui lòng|rồi|và|đồng thời)\s+)"
-    r"(?:vẽ|dựng|phác họa|minh họa|trực quan hóa|lập\s+biểu đồ|"
-    r"biểu diễn[^.\n]*\bbiểu đồ|draw|plot)\b", re.I | re.M,
-)
 
 
 class PlanValidationError(ValueError):
@@ -250,24 +245,32 @@ def ensure_answer_task(plan: Dict[str, Any], user_message: str) -> Dict[str, Any
     return updated
 
 
-def _is_answer_only_quiz(question: str) -> bool:
-    return bool(_QUIZ_CUE.search(question) and len(set(_CHOICE_MARKER.findall(question))) >= 3
-                and not _CANVAS_REQUEST.search(question))
+def is_multiple_choice(question: str) -> bool:
+    markers = list(_CHOICE_MARKER.finditer(question))
+    ends = [marker.start() for marker in markers[1:]] + [len(question)]
+    choices = "".join(
+        marker[1] for marker, end in zip(markers, ends)
+        if question[marker.end():end].strip(" \t\r\n*_.\\")
+    )
+    return "ABCD" in choices or bool(_QUIZ_CUE.search(question) and len(set(choices)) >= 3)
 
 
-def _keep_quiz_as_answer(plan: dict, question: str) -> dict:
-    """Use the complete quiz as the answer input when the user did not request a drawing."""
-    if plan.get("ambiguous") or not _is_answer_only_quiz(question):
-        return plan
+def _quiz_plan(plan: dict, question: str, draw_tasks: list) -> dict:
+    task_ids = {task.get("id") for task in draw_tasks if isinstance(task.get("id"), str)}
+    answer_id = "answer_quiz"
+    while answer_id in task_ids:
+        answer_id += "_"
     return {
         **plan,
-        "needs_visual": False,
-        "visual_dimension": None,
+        "ambiguous": False,
+        "needs_visual": bool(draw_tasks),
+        "visual_dimension": plan.get("visual_dimension") if draw_tasks else None,
         "needs_symbolic_compute": bool(plan.get("needs_symbolic_compute") or COMPUTE_REQUEST_PATTERN.search(question)),
         "needs_object_reference": False,
         "target_ref": None,
-        "tasks": [{"id": "answer_quiz", "operation": "answer", "domain": "other", "input": {"question": question}}],
-        "notes": [],
+        "tasks": [*draw_tasks, {"id": answer_id, "operation": "answer", "domain": "other",
+                                "input": {"question": question}}],
+        "notes": plan.get("notes", []) if draw_tasks and not plan.get("ambiguous") else [],
     }
 
 
@@ -870,6 +873,7 @@ class Orchestrator:
             return normalized
 
         simple_cube = _SIMPLE_CUBE_REQUEST.fullmatch(user_message.strip())
+        multiple_choice = is_multiple_choice(user_message)
 
         def validate_selection(data):
             validate_skill_selection(data)
@@ -891,16 +895,31 @@ class Orchestrator:
             selected = ["cube"]
 
         def prepare(raw_plan):
+            if multiple_choice:
+                quiz = raw_plan if isinstance(raw_plan, dict) else {}
+                tasks = quiz.get("tasks")
+                draw_tasks = [
+                    task for task in tasks
+                    if isinstance(task, dict) and isinstance(task.get("operation"), str)
+                    and task["operation"].startswith("draw_")
+                ] if isinstance(tasks, list) else []
+                try:
+                    return validate_plan(
+                        _quiz_plan(quiz, user_message, draw_tasks),
+                        user_message=user_message, point_names=state_points, canvas_objects=canvas_objects,
+                    )
+                except PlanValidationError as exc:
+                    logger.info("Bỏ qua kế hoạch vẽ của bài trắc nghiệm: %s", exc)
+                    return validate_plan(_quiz_plan(quiz, user_message, []))
             if isinstance(raw_plan, dict):
-                raw_plan = _keep_quiz_as_answer(ensure_answer_task(raw_plan, user_message), user_message)
+                raw_plan = ensure_answer_task(raw_plan, user_message)
             normalized = validate_plan(
                 raw_plan,
                 user_message=user_message,
                 point_names=state_points,
                 canvas_objects=canvas_objects,
             )
-            if (CALCULATION_SKILLS.intersection(selected) and normalized["needs_symbolic_compute"]
-                    and not _is_answer_only_quiz(user_message)):
+            if CALCULATION_SKILLS.intersection(selected) and normalized["needs_symbolic_compute"]:
                 for task in normalized["tasks"]:
                     if task["operation"] == "answer" and "math_context" not in task["input"]:
                         raise PlanValidationError(
@@ -931,6 +950,11 @@ class Orchestrator:
                 validate=validate_proposal,
             )
             plan = normalized_plan if normalized_plan is not None else prepare(raw_plan)
+        except LLMClientError as exc:
+            if not multiple_choice:
+                raise
+            logger.info("Không nhận được kế hoạch trắc nghiệm, tiếp tục trả lời: %s", exc)
+            plan = validate_plan(_quiz_plan({}, user_message, []))
         except PlanValidationError:
             if not simple_cube:
                 raise

@@ -15,6 +15,7 @@ import type {
   AngleObject,
   CanvasObjectWithMeta,
   EqualSegmentsObject,
+  FunctionObject,
   ObjectStyle,
 } from '@/types'
 import {
@@ -30,6 +31,12 @@ const HEX_COLOR_PATTERN = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/
 const MIN_SCALE = 1e-9
 const MAX_SCALE = 200
 const formatNumber = new Intl.NumberFormat('vi-VN', { maximumSignificantDigits: 6, useGrouping: false })
+
+type GraphMarker = NonNullable<FunctionObject['markers']>[number]
+
+function isExtremum({ label, open }: GraphMarker) {
+  return !open && (label === 'Cực đại' || label === 'Cực tiểu')
+}
 
 function gridTicks(start: number, end: number, scale: number): number[] {
   const target = 38 / scale
@@ -219,6 +226,9 @@ export default function Canvas2D({
         item.object.dimension === '2d'
     )
   }, [objects])
+  const extrema = useMemo(() => objects2D.flatMap(({ object }) =>
+    object.kind === 'function' ? (object.markers ?? []).filter(isExtremum) : []
+  ), [objects2D])
   const pointTargets = useMemo(
     () => getCanvasPointTargets(objects, '2d'),
     [objects],
@@ -247,18 +257,34 @@ export default function Canvas2D({
         }
       } else if (!histogram && object.kind === 'function') {
         const points = object.segments?.flat() ?? object.points ?? []
+        const markers = object.markers ?? []
+        if (objects2D.length === 1 && (object.segments?.length ?? 1) === 1 && !object.guides?.length) {
+          const lower = Math.min(...extrema.map(({ position }) => position[1]))
+          const upper = Math.max(...extrema.map(({ position }) => position[1]))
+          if (lower < upper) {
+            const margin = (upper - lower) / 2
+            for (const [x, y] of points) {
+              if (y >= lower - margin && y <= upper + margin) xs.push(x)
+            }
+            for (const { position: [x, y] } of markers) {
+              xs.push(x)
+              ys.push(y)
+            }
+            continue
+          }
+        }
         const orderedY = points.map(([, y]) => y).sort((a, b) => a - b)
         const low = Math.floor(orderedY.length * .12)
         if (orderedY.length) ys.push(orderedY[low], orderedY[orderedY.length - 1 - low])
         for (const [x] of points) xs.push(x)
-        for (const marker of object.markers ?? []) ys.push(marker.position[1])
+        for (const marker of markers) ys.push(marker.position[1])
       }
     }
     const xBounds = xs.reduce(([low, high], x) => [Math.min(low, x), Math.max(high, x)], [Infinity, -Infinity])
     const yBounds = ys.reduce(([low, high], y) => [Math.min(low, y), Math.max(high, y)], [Infinity, -Infinity])
     if (![...xBounds, ...yBounds].every(Number.isFinite)) return null
     return { id: latest.id, xBounds, yBounds, stretch }
-  }, [objects2D])
+  }, [objects2D, extrema])
 
   const fitPlot = React.useCallback(() => {
     if (!plotView) {
@@ -279,11 +305,11 @@ export default function Canvas2D({
 
   const lastPlot = useRef<string | null>(null)
   useEffect(() => {
-    const key = plotView ? `${plotView.id}:${plotView.stretch}` : null
+    const key = plotView ? `${plotView.id}:${plotView.stretch}:${canvasWidth}:${canvasHeight}` : null
     if (lastPlot.current === key) return
     lastPlot.current = key
     fitPlot()
-  }, [plotView, fitPlot])
+  }, [plotView, fitPlot, canvasWidth, canvasHeight])
 
   const originX = canvasWidth / 2 + pan.x
   const guideEdges = useMemo(() => geometryGuides(objects2D, '2d', ([x,y]) => [x,y,0])
@@ -343,20 +369,49 @@ export default function Canvas2D({
     const labels: React.ReactNode[] = []
     const labelX = Math.max(4, Math.min(canvasWidth - 55, originX + 8))
     const labelY = Math.max(4, Math.min(canvasHeight - 42, originY + 6))
+    const projectedX = new Map<number, { x: number; labelY: number }>()
+    const projectedY = new Map<number, { y: number; labelOnLeft: boolean }>()
+    for (const { position: [x, y] } of extrema) {
+      const [canvasX, canvasY] = toCanvasPoint(x, y)
+      if (canvasX < 0 || canvasX > canvasWidth || canvasY < 0 || canvasY > canvasHeight) continue
+      const projectionLabelY = y < 0 ? originY - 18 : originY + 6
+      if (x !== 0 && originY >= 0 && originY <= canvasHeight
+          && projectionLabelY >= 0 && projectionLabelY + 12 <= canvasHeight) {
+        projectedX.set(x, { x: canvasX, labelY: projectionLabelY })
+      }
+      if (y !== 0 && originX >= 0 && originX <= canvasWidth) {
+        projectedY.set(y, { y: canvasY, labelOnLeft: originX >= 74 && (x >= 0 || originX > canvasWidth - 74) })
+      }
+    }
     for (const x of gridTicks(-originX / scale, (canvasWidth - originX) / scale, scale)) {
       const [canvasX] = toCanvasPoint(x, 0)
       if (canvasX < 10 || canvasX > canvasWidth - 25) continue
+      if ([...projectedX.values()].some(({ x, labelY: y }) =>
+        Math.abs(x - canvasX) < 24 && Math.abs(y - labelY) < 12)) continue
+      if (projectedX.has(x)) continue
       labels.push(<Text key={`label-x-${x}`} x={canvasX + 4} y={labelY} text={formatNumber.format(x)} fontSize={11} fill="#64748B" />)
     }
 
     for (const y of gridTicks((originY - canvasHeight) / scaleY, originY / scaleY, scaleY)) {
       const [, canvasY] = toCanvasPoint(0, y)
       if (canvasY < 15 || canvasY > canvasHeight - 15) continue
+      if ([...projectedY.values()].some(({ y }) => Math.abs(y - canvasY) < 13)) continue
       labels.push(<Text key={`label-y-${y}`} x={labelX} y={canvasY - 7} text={formatNumber.format(y)} fontSize={11} fill="#64748B" />)
     }
 
+    for (const [value, { x, labelY: y }] of projectedX) {
+      labels.push(<Text key={`extremum-x-${value}`} x={Math.max(0, Math.min(canvasWidth - 68, x - 34))}
+        y={y} width={68} align="center" text={formatNumber.format(value)} fontSize={12}
+        fontStyle="bold" fill="#334155" listening={false} />)
+    }
+    for (const [value, { y, labelOnLeft }] of projectedY) {
+      labels.push(<Text key={`extremum-y-${value}`} x={labelOnLeft ? originX - 74 : originX + 6}
+        y={Math.max(0, Math.min(canvasHeight - 12, y - 6))} width={68} align={labelOnLeft ? 'right' : 'left'}
+        text={formatNumber.format(value)} fontSize={12} fontStyle="bold" fill="#334155" listening={false} />)
+    }
+
     return labels
-  }, [canvasWidth, canvasHeight, originX, originY, scale, scaleY])
+  }, [canvasWidth, canvasHeight, originX, originY, scale, scaleY, extrema])
 
 
   const handleWheel = (event: any) => {
@@ -542,6 +597,13 @@ export default function Canvas2D({
                         text={label} fontSize={12} fill={color} listening={false} />
                     </React.Fragment>
                   })}
+                  {graph.markers?.filter(isExtremum).map(({ position }) => {
+                    if (position.includes(0)) return null
+                    const [x, y] = toCanvasPoint(...position)
+                    if (x < 0 || x > canvasWidth || y < 0 || y > canvasHeight) return null
+                    return <Line key={`projection-${position.join(',')}`} points={[x, originY, x, y, originX, y]}
+                      stroke="#64748b" strokeWidth={1.3} dash={[5, 4]} listening={false} />
+                  })}
                   {segments.filter(segment => segment.length >= 2).map((segment, index) => (
                     <Line key={index}
                       points={segment.flatMap(([x, y]) => toCanvasPoint(x, y))}
@@ -552,14 +614,28 @@ export default function Canvas2D({
                       onTap={(e) => handleObjectClick(e, item.id)}
                     />
                   ))}
-                  {graph.markers?.map(({ position, label, open }) => {
+                  {graph.markers?.map(marker => {
+                    const { position, label, open } = marker
                     const [x, y] = toCanvasPoint(...position)
+                    const extremum = isExtremum(marker)
+                    if (extremum && (x < 0 || x > canvasWidth || y < 0 || y > canvasHeight)) return null
+                    const preferredLabelY = label === 'Cực tiểu' ? y + 8 : y - 20
+                    const labelY = preferredLabelY < 4 ? y + 8
+                      : preferredLabelY > canvasHeight - 16 ? y - 20 : preferredLabelY
+                    const showCoordinates = !extremum || originX < 0 || originX > canvasWidth
+                      || originY < 18 || originY > canvasHeight - 18
                     return <React.Fragment key={label + position.join(',')}>
-                      <Circle x={x} y={y} radius={4} fill={open ? '#F8FAFC' : currentColor}
+                      <Circle x={x} y={y} radius={extremum ? 5 : 4} fill={open ? '#F8FAFC' : currentColor}
                         stroke={open ? currentColor : 'white'} strokeWidth={open ? 2 : 1}
                         onClick={e => handleObjectClick(e, item.id)} onTap={e => handleObjectClick(e, item.id)} />
-                      <Text x={x + 6} y={y - 16} fill="#1e293b" fontSize={12} listening={false}
-                        text={`${label} (${position.map(value => formatNumber.format(value)).join('; ')})`} />
+                      {!showCoordinates ? (
+                        <Text x={Math.max(0, Math.min(canvasWidth - 76, x - 38))}
+                          y={Math.max(4, Math.min(canvasHeight - 16, labelY))} width={76} align="center"
+                          text={label} fill="#1e293b" fontSize={12} fontStyle="bold" listening={false} />
+                      ) : (
+                        <Text x={x + 6} y={y - 16} fill="#1e293b" fontSize={12} listening={false}
+                          text={`${label} (${position.map(value => formatNumber.format(value)).join('; ')})`} />
+                      )}
                     </React.Fragment>
                   })}
                 </React.Fragment>

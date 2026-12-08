@@ -521,7 +521,20 @@ kết quả. Với aligned, trích riêng phương trình cần kiểm tra, gi�
 hiển thị nếu phương trình có nhiều dấu bằng. Ví dụ nếu lời giải ghi
 $S_{tp}=70+24=94$, claim là "$S_{tp}=70+24=94$" và input của identity là
 {"left":"70+24","right":"94"}. Giữ lệnh LaTeX như \binom và \dfrac trong claim.
-Dùng cú pháp toán đơn giản cho input.
+Với chuỗi có bước ghi tên các cạnh rồi thay số, chẳng hạn
+$S_1=AB+BC+CD+DA=10+12+14+9=45$, kiểm tra phép cộng bằng identity với
+{"left":"10+12+14+9","right":"45"}. Nếu chuỗi nằm trong aligned, có thể
+trích riêng đoạn "10+12+14+9=45" mà vẫn giữ nguyên phần thay số và kết quả.
+Giữ Markdown và LaTeX trong content và claim. Trong input, mỗi trường biểu thức
+chỉ chứa một biểu thức dạng văn bản: dùng *, /, ^, pi, sqrt(3), sin(x), cos(x),
+ngoặc tròn. Bỏ dấu $ và tên vế trái như f(0)= hoặc f'(x)= khỏi các trường này.
+Ví dụ với f(x)=2 cos(x)+x:
+- {"claim":"$f'(x)=-2\\sin x+1$","type":"derivative",
+   "input":{"expression":"2*cos(x)+x","variable":"x","order":1,"expected":"-2*sin(x)+1"}}.
+- {"claim":"$f(\\frac{\\pi}{2})=2\\cos(\\frac{\\pi}{2})+\\frac{\\pi}{2}=\\frac{\\pi}{2}$",
+   "type":"function_value","input":{"expression":"2*cos(x)+x","variable":"x","at":"pi/2","expected":"pi/2"}}.
+- Dùng identity cho đẳng thức giữa hai biểu thức, chẳng hạn việc thay số rồi
+  rút gọn, khi mệnh đề cần kiểm tra là phép biến đổi giữa hai biểu thức đó.
 Không dùng tiêu đề chung làm claim. Có từ 1 đến 32 mục, gộp các mục lặp lại.
 Mỗi input lấy dữ kiện từ đề hoặc bước đã suy ra, đối chiếu trực tiếp với kết quả
 đã viết. Không so sánh đáp số với chính nó, không đổi dữ kiện để làm kiểm định đạt.
@@ -548,6 +561,16 @@ Các type và input:
 - pyramid_volume: {"base_area":"a^2","height":"h","expected":"a^2*h/3"}.
   Dùng diện tích đáy và đường cao suy ra từ đề bài, kể cả khi chúng là biến.
 - function_value: {"expression":"x^2", "variable":"x", "at":"2", "expected":"4"}.
+- horizontal_asymptote: {"expression":"(x-1)/(2*x+2)", "expected":"1/2"}.
+  Dùng cho tiệm cận ngang của hàm hữu tỉ có hệ số đã biết. Nếu đề cho rõ một
+  điểm thuộc đường tiệm cận ngang trên hình hoặc mô tả, dùng
+  {"point_on_asymptote":[0,"1/2"],"expected":"1/2"}. Điểm này phải thuộc
+  đường tiệm cận, không lấy giao điểm của đồ thị hàm số với trục tung.
+  Viết và trích phương trình $y=\frac{1}{2}$ trong claim.
+- plane_normal: {"expression":"x-3*y-z+8","vector":[1,-3,-1]}.
+  expression là vế trái của phương trình mặt phẳng sau khi chuyển về dạng
+  Ax+By+Cz+D=0, vector là ba thành phần của vectơ đã chọn trong lời giải.
+  Dùng plane_normal thay cho identity đối với dạng bài này.
 - derivative: {"expression":"x^3", "variable":"x", "order":1, "expected":"3*x^2"}.
 - tangent: {"expression":"x^2", "variable":"x", "at":"2", "line":"4*x-4"}.
   Bắt buộc dùng tangent cho đáp số của bài viết phương trình tiếp tuyến.
@@ -566,7 +589,10 @@ Các type và input:
   Chỉ áp dụng dạng sqrt(radicand)=other với hai biểu thức hữu tỉ một biến.
 - inequality: {"left":"2*x","operator":">=","right":"6","solution":{"intervals":[
   {"lower":"3","upper":null,"left_closed":true,"right_closed":false}]}}.
-  Dùng hai vế hữu tỉ một biến. operator là <, <=, > hoặc >=. domain tùy chọn.
+  Dùng hai vế hữu tỉ một biến hoặc một vế logarit với cơ số đã biết và một vế
+  hằng số. Ví dụ $\log_2(x-1)<3$: left "log(x-1,2)", right "3", operator "<",
+  solution gồm khoảng mở từ 1 đến 9. Trích khoảng nghiệm từ lời giải.
+  operator là <, <=, > hoặc >=. domain tùy chọn.
 - expression_domain: {"expression":"1/sqrt(x-1)","solution":{"intervals":[
   {"lower":"1","upper":null,"left_closed":false,"right_closed":false}]}}.
   Hỗ trợ các miền căn, phân thức và logarit với đối số hữu tỉ.

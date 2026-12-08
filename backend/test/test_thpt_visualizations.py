@@ -49,6 +49,17 @@ class GraphTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             draw_function({"expression": "1/(x-1)", "tangent_at": 1})
 
+    def test_cubic_marks_both_extrema_by_default(self):
+        graph = draw_function({"expression": "-x^3+3x"})
+        self.assertEqual(graph["markers"], [
+            {"position": [-1, -2], "label": "Cực tiểu"},
+            {"position": [1, 2], "label": "Cực đại"},
+        ])
+        for marker in graph["markers"]:
+            self.assertIn(marker["position"], graph["segments"][0])
+        self.assertEqual(draw_function({"expression": "x^3"})["markers"], [])
+        self.assertEqual(draw_function({"expression": "-x^3+3x", "show_extrema": False})["markers"], [])
+
     def test_area_splits_where_top_curve_changes(self):
         area = draw_area_between({"expression": "x^2", "other_expression": "x", "x_range": [-1, 2]})
         self.assertEqual([(band[0][0], band[-1][0]) for band in area["bands"]], [(-1, 0), (0, 1), (1, 2)])

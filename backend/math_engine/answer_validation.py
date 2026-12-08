@@ -23,7 +23,8 @@ _BINARY = {
     ast.Mult: sp.Mul, ast.Div: lambda a, b: sp.Mul(a, sp.Pow(b, -1, evaluate=False), evaluate=False),
 }
 _MATH_SPAN = re.compile(
-    r"\$\$([^$]+)\$\$|(?<!\$)\$([^$\n]+)\$(?!\$)|\\\[(.*?)\\\]|\\\((.*?)\\\)",
+    r"\$\$([^$]+)\$\$|(?<!\$)\$([^$\n]+)\$(?!\$)|\\\[(.*?)\\\]|\\\((.*?)\\\)"
+    r"|(\\begin\{aligned\*?\}.*?\\end\{aligned\*?\})",
     re.DOTALL,
 )
 _INTEGER_FRACTION = re.compile(r"\\[dt]?frac\s*\{\s*([+-]?\d+)\s*\}\s*\{\s*([+-]?\d+)\s*\}")
@@ -31,8 +32,11 @@ _INTEGER_BINOMIAL = re.compile(r"\\[dt]?binom\s*\{\s*(\d+)\s*\}\s*\{\s*(\d+)\s*\
 _NUMERIC_FRACTION = re.compile(r"[+-]?\d+/[+-]?\d+")
 _FORMULA_CHECKS = frozenset({
     "identity", "function_value", "derivative", "tangent", "combinatorics",
-    "hypergeometric_probability", "binomial_probability", "pyramid_volume",
+    "hypergeometric_probability", "binomial_probability", "pyramid_volume", "horizontal_asymptote",
 })
+_NUMBER = r"[+-]?\d+(?:\.\d+|/\d+)?"
+_INTERVAL = re.compile(rf"([\[(])\s*({_NUMBER}|-∞)\s*[,;]\s*({_NUMBER}|\+?∞)\s*([\])])")
+_VECTOR3 = re.compile(rf"\(\s*({_NUMBER})\s*[,;]\s*({_NUMBER})\s*[,;]\s*({_NUMBER})\s*\)")
 _INTEGER_EXPONENT = re.compile(r"\^\{\s*([+-]?\d+)\s*\}")
 _ALIGNED = re.compile(r"\\begin\{aligned\*?\}(.*?)\\end\{aligned\*?\}", re.DOTALL)
 _ALIGNMENT_ROW = re.compile(r"\\\\(?:\s*\[[^\]\n]*\])?")
@@ -41,15 +45,24 @@ _SUBSCRIPT = re.compile(
     r"_\s*(?:\{\s*\\(?:text|mathrm|textnormal)\s*\{([^{}]+)\}\s*\}"
     r"|\\(?:text|mathrm|textnormal)\s*\{([^{}]+)\}|\{\s*([^{}]+?)\s*\}|([\w]))"
 )
+_SUBSCRIPT_DIGITS = str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789")
+_QUANTITY_LABEL = re.compile(r"[A-Za-z](?:_\{[^{}]+\})?")
 _LENGTH_UNIT_SUFFIX = re.compile(
     r"(?:\s*\\(?:text|mathrm|textrm)\s*\{\s*((?:mm|cm|dm|km|m)(?:\^[123]|[²³])?)\s*\}"
     r"|((?:\s*(?:mm|cm|dm|km)|\s+m)(?:\^[123]|[²³])?))(?:\s*(\^[123]|[²³]))?$"
 )
-_NUMERIC_ARITHMETIC = re.compile(r"[\d .()+*/·^\-]+")
-_DERIVATIVE_NOTATION = re.compile(r"[a-z]'{1,2}\([a-z]\)")
 _DERIVATIVE_OPERATOR = re.compile(
     r"\\[dt]?frac\s*\{d\}\s*\{d[a-z]\}\s*(?:\\left)?\((?:[^\\]|\\(?:cdot|times|left|right)\b)*\)"
 )
+_LATEX_ARGUMENT = r"(?:\{([^{}]+)\}|([0-9a-zA-Z]))"
+_LATEX_FRACTION = re.compile(r"\\[dt]?frac(?![A-Za-z])\s*" + _LATEX_ARGUMENT + r"\s*" + _LATEX_ARGUMENT)
+_LATEX_SQRT = re.compile(r"\\sqrt(?![A-Za-z])\s*" + _LATEX_ARGUMENT)
+_LATEX_FUNCTION = re.compile(r"\\(sin|cos|tan|exp|log|ln)(?![A-Za-z])")
+_ESCAPED_MATH_COMMAND = re.compile(
+    r"(?<!\\)\\\\(?=(?:begin|end|[dt]?frac|[dt]?binom|sqrt|pi|sin|cos|tan|exp|log|ln|"
+    r"cdot|times|left|right|bigl|bigr|Bigl|Bigr)(?![A-Za-z]))"
+)
+_FUNCTION_RESULT = re.compile(r"([a-z])('{0,2})\((.+)\)")
 
 
 class CannotVerify(ValueError):
@@ -63,9 +76,11 @@ def _expression(value, *, positive_symbols=()):
     source = str(value).strip()
     if len(source) > 220:
         raise CannotVerify("Biểu thức vượt giới hạn độ dài.")
-    source = _normalize_power_notation(source).replace("^", "**")
-    source = re.sub(r"(?<=\d)\s*(?=[a-z]\b|\()", "*", source)
-    if not re.fullmatch(r"[0-9A-Za-z .+*/()\-]+", source):
+    span = _MATH_SPAN.fullmatch(source)
+    if span:
+        source = next(part for part in span.groups() if part is not None)
+    source = _calculator_notation(source)
+    if not re.fullmatch(r"[0-9A-Za-z .+*/(),\-]+", source):
         raise CannotVerify("Biểu thức không đúng cú pháp hoặc vượt giới hạn.")
     tree = ast.parse(source, mode="eval")
     if sum(1 for _ in ast.walk(tree)) > 65:
@@ -102,9 +117,14 @@ def _expression(value, *, positive_symbols=()):
                 if operation in (sp.Add, sp.Mul):
                     return operation(left, right, evaluate=False)
                 return operation(left, right)
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and len(node.args) == 1 and not node.keywords:
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and not node.keywords:
             function = _FUNCTIONS.get(node.func.id)
-            if function is not None:
+            if function is sp.log and len(node.args) == 2:
+                base = _evaluate_real(convert(node.args[1]), {})
+                if base.is_positive is not True or base == 1:
+                    raise ValueError("Cơ số logarit phải dương và khác 1.")
+                return sp.log(convert(node.args[0]), evaluate=False) / sp.log(base)
+            if function is not None and len(node.args) == 1:
                 argument = convert(node.args[0])
                 if function is sp.sqrt:
                     return sp.Pow(argument, sp.S.Half, evaluate=False)
@@ -190,6 +210,46 @@ def _function(data):
     if expr.free_symbols - {var}:
         raise CannotVerify("Bộ kiểm định này cần hàm một biến với hệ số đã biết.")
     return var, expr
+
+
+def _horizontal_asymptote(data):
+    if "expression" in data:
+        var, expr = _function(data)
+        numerator, denominator = _rational_parts(expr, var)
+        if numerator.degree() > denominator.degree():
+            return False, "Hàm số không có tiệm cận ngang."
+        height = numerator.LC() / denominator.LC() if numerator.degree() == denominator.degree() else sp.S.Zero
+    else:
+        point = data["point_on_asymptote"]
+        if not isinstance(point, list) or len(point) != 2:
+            raise CannotVerify("Cần một điểm có hai tọa độ thuộc đường tiệm cận ngang.")
+        _, height = map(_real, point)
+    return _compare(height, _real(data["expected"]), "Tung độ tiệm cận ngang")
+
+
+def _plane_normal(data):
+    axes = sp.symbols("x y z", real=True)
+    expr = _expression(data["expression"])
+    if expr.free_symbols - set(axes):
+        raise CannotVerify("Cần phương trình mặt phẳng theo x, y, z với các hệ số đã biết.")
+    try:
+        plane = sp.Poly(expr, *axes)
+    except sp.PolynomialError:
+        raise CannotVerify("Vế trái của phương trình mặt phẳng phải là biểu thức bậc nhất.") from None
+    if plane.total_degree() != 1:
+        raise CannotVerify("Vế trái của phương trình mặt phẳng phải là biểu thức bậc nhất.")
+    vector = data["vector"]
+    if not isinstance(vector, list) or len(vector) != 3:
+        raise CannotVerify("Cần vectơ có ba thành phần.")
+    vector = sp.Matrix([_real(part) for part in vector])
+    if vector.is_zero_matrix:
+        return False, "Vectơ pháp tuyến phải khác vectơ không."
+    normal = sp.Matrix([plane.coeff_monomial(axis) for axis in axes])
+    for component in normal.cross(vector):
+        verified, reason = _compare(component, sp.S.Zero, "Tích có hướng của hai vectơ")
+        if not verified:
+            return False, reason
+    return True, ""
 
 
 def _evaluate_real(expr, substitutions):
@@ -404,6 +464,25 @@ def _compare_sets(actual, expected):
     return difference.is_empty, "" if difference.is_empty else f"Tập đúng tính được là {actual}, khác {expected}."
 
 
+def _logarithm_inequality(left, right, var, relation):
+    # Isolate a logarithm multiplied by a constant, preserving its domain separately.
+    if var not in left.free_symbols:
+        left, right = right, left
+        relation = relation.translate(str.maketrans("<>", "><"))
+    factor, logarithm = left.as_independent(var, as_Add=False)
+    if logarithm.func is not sp.log or right.free_symbols:
+        raise CannotVerify("Cần một vế là logarit và vế còn lại là một hằng số.")
+    if factor.is_negative is True:
+        relation = relation.translate(str.maketrans("<>", "><"))
+    elif factor.is_positive is not True:
+        raise CannotVerify("Chưa xác định được tính đơn điệu của logarit.")
+    exponent = sp.simplify(_evaluate_real(right, {}) / factor)
+    if (abs(exponent) <= 60) != sp.true:
+        raise CannotVerify("Số mũ sau khi khử logarit vượt giới hạn kiểm định.")
+    bound = sp.exp(exponent)
+    return _rational_relation(logarithm.args[0] - bound, var, relation)
+
+
 def _equation_or_inequality(data, relation):
     var = _variable(data)
     left, right = _expression(data["left"]), _expression(data["right"])
@@ -413,7 +492,10 @@ def _equation_or_inequality(data, relation):
     # The input domain is computed before subtraction can cancel singularities.
     actual = domain
     if domain != sp.S.EmptySet:
-        actual &= _rational_relation(left - right, var, relation)
+        if relation != "=" and (left.has(sp.log) or right.has(sp.log)) and var in (left.free_symbols | right.free_symbols):
+            actual &= _logarithm_inequality(left, right, var, relation)
+        else:
+            actual &= _rational_relation(left - right, var, relation)
     return _compare_sets(actual, _real_set(data["solution"]))
 
 
@@ -657,6 +739,7 @@ _VALIDATORS = {
     "percentage": _percentage, "sequence": _sequence, "combinatorics": _combinatorics,
     "hypergeometric_probability": _hypergeometric_probability,
     "descriptive_statistics": _descriptive_statistics, "polynomial_integral": _polynomial_integral,
+    "horizontal_asymptote": _horizontal_asymptote, "plane_normal": _plane_normal,
 }
 
 
@@ -675,20 +758,27 @@ def answer_claim_key(text: str, kind: str = "") -> tuple[str, ...]:
         text = next(part for part in span.groups() if part is not None)
     elif "=" not in text:
         return (text,)
-    text = text.strip().rstrip(".,;")
+    text = _normalize_math_escapes(text).strip().rstrip(".,;")
     parts = []
     for part in text.split("="):
         part = _normalize_power_notation(part.strip())
         part = _MATH_SPACING.sub("", part)
         part = re.sub(r"\\(?:left|right|bigl|bigr|Bigl|Bigr)\b", "", part)
+        part = re.sub(r"[₀-₉]+", lambda match: "_{" + match[0].translate(_SUBSCRIPT_DIGITS) + "}", part)
         part = _SUBSCRIPT.sub(lambda match: "_{" + next(g.strip() for g in match.groups() if g is not None) + "}", part)
         part = re.sub(r"\s*([+\-^])\s*", r"\1", part)
         fraction = _INTEGER_FRACTION.fullmatch(part)
         if fraction:
             part = f"{fraction[1]}/{fraction[2]}"
-        part = re.sub(r"\\(?:cdot|times)(?![A-Za-z])|[×*]", "·", part.replace("**", "^"))
+        part = re.sub(r"\\(?:cdot|times)(?![A-Za-z])|\\?\*|×", "·", part.replace("**", "^"))
         part = _INTEGER_BINOMIAL.sub(r"C(\1,\2)", part)
-        parts.append(re.sub(r"\s*([(),/·])\s*", r"\1", part))
+        part = re.sub(r"\s*([(),/·])\s*", r"\1", part)
+        function = _FUNCTION_RESULT.fullmatch(part)
+        if function and function[2]:
+            argument = _expression_key(function[3])
+            parts.append(f"{function[1]}{function[2]}({argument})")
+        else:
+            parts.append(_expression_key(part))
     return tuple(parts)
 
 
@@ -697,10 +787,53 @@ def _normalize_power_notation(text: str) -> str:
     return _INTEGER_EXPONENT.sub(lambda match: "^" + match[1].removeprefix("+"), text)
 
 
+def _normalize_math_escapes(text: str) -> str:
+    commands = _ESCAPED_MATH_COMMAND.sub(r"\\", text)
+    if commands != text:
+        commands = re.sub(r"(?<!\\)\\{4}(?!\\)", r"\\\\", commands)
+    return re.sub(r"(?<!\\)\\n(?![A-Za-z]{2}|[eiu])", "\n", commands)
+
+
+def _calculator_notation(text: str) -> str:
+    text = _normalize_power_notation(_normalize_math_escapes(text))
+    text = _MATH_SPACING.sub("", text)
+    text = re.sub(r"\\(?:left|right|bigl|bigr|Bigl|Bigr)\b", "", text)
+    text = re.sub(r"\\(?:cdot|times)(?![A-Za-z])|\\\*|[·×]", "*", text)
+    text = re.sub(r"\\pi(?![A-Za-z])|π", " pi ", text)
+    text = _LATEX_FUNCTION.sub(lambda match: " log " if match[1] == "ln" else f" {match[1]} ", text)
+    if len(text) > 1000:
+        return text
+    # Consume innermost groups first. The existing AST parser checks the resulting expression.
+    for _ in range(12):
+        previous = text
+        text = _LATEX_FRACTION.sub(lambda m: f"(({m[1] or m[2]})/({m[3] or m[4]}))", text)
+        text = _LATEX_SQRT.sub(lambda m: f"sqrt({m[1] or m[2]})", text)
+        if text == previous:
+            break
+    text = re.sub(r"\b(sin|cos|tan|exp|log)\s*\{([^{}]+)\}", r"\1(\2)", text)
+    text = re.sub(r"\b(sin|cos|tan|exp|log|sqrt)\s+(?=\()", r"\1", text)
+    text = re.sub(r"\b(sin|cos|tan|exp|log|sqrt)\s+(pi|[a-z]|\d+(?:\.\d+)?)(?![\w.])", r"\1(\2)", text)
+    text = re.sub(r"(?<=[0-9)])\s*(?=[a-zA-Z(])|(?<=[a-zA-Z])\s+(?=[a-zA-Z])", "*", text)
+    return text.replace("^", "**").strip()
+
+
+def _expression_key(part: str) -> str:
+    if len(part) > 220 or _DERIVATIVE_OPERATOR.fullmatch(part):
+        return part
+    source = _calculator_notation(part)
+    if not re.fullmatch(r"[0-9A-Za-z .+*/(),\-]+", source):
+        return part
+    try:
+        parsed = ast.parse(source, mode="eval")
+        return ast.unparse(parsed).replace(" ", "").replace("**", "^")
+    except (SyntaxError, RecursionError):
+        return part
+
+
 def _equations_in_answer(content):
     for span in _MATH_SPAN.finditer(content):
         body = next(part for part in span.groups() if part is not None)
-        aligned = _ALIGNED.fullmatch(body.strip())
+        aligned = _ALIGNED.fullmatch(_normalize_math_escapes(body).strip())
         if not aligned:
             yield answer_claim_key(span[0])
             continue
@@ -730,41 +863,62 @@ def _split_length_unit(part):
     return expression, suffix.replace("²", "^2").replace("³", "^3")
 
 
-def _matching_equations(target, content):
+def _equation_parts_match(target, shown):
+    return all(
+        expected == actual or (
+            position > 0 and not _split_length_unit(expected)[1]
+            and expected == _split_length_unit(actual)[0]
+        )
+        for position, (expected, actual) in enumerate(zip(target, shown))
+    )
+
+
+def _matching_equations(target, content, kind=""):
     if not all(target):
         return
     # So khớp các vế nguyên vẹn để tránh nhầm 3/5 với 3/50 hoặc 3/5 + x.
     for parts in _equations_in_answer(content):
         if (
-            len(target) == 2 and len(parts) == 3
-            and _DERIVATIVE_NOTATION.fullmatch(parts[0])
-            and _DERIVATIVE_OPERATOR.fullmatch(parts[1])
-            and (parts[0], parts[2]) == target
+            len(target) == 2 and len(parts) > 2 and _FUNCTION_RESULT.fullmatch(parts[0])
+            and (parts[0], parts[-1]) == target
+        ):
+            yield parts
+            continue
+        # Giữ nhãn và đoạn cuối của chuỗi, ví dụ S_1 = AB + BC + … = 10 + … = 45.
+        if (
+            kind == "identity" and 3 <= len(target) < len(parts)
+            and _QUANTITY_LABEL.fullmatch(target[0]) and target[0] == parts[0]
+            and _equation_parts_match(target, (parts[0], *parts[1 - len(target):]))
         ):
             yield parts
             continue
         for index in range(len(parts) - len(target) + 1):
-            window = parts[index:index + len(target)]
-            if all(
-                expected == shown or (
-                    position > 0 and not _split_length_unit(expected)[1]
-                    and expected == _split_length_unit(shown)[0]
-                )
-                for position, (expected, shown) in enumerate(zip(target, window))
-            ):
+            if _equation_parts_match(target, parts[index:index + len(target)]):
                 yield parts
                 break
 
 
+def _structured_results(text, pattern):
+    text = _normalize_power_notation(text).replace(r"\infty", "∞")
+    text = re.sub(r"\\(?:left|right)\b", "", _MATH_SPACING.sub("", text))
+    text = _INTEGER_FRACTION.sub(r"\1/\2", text)
+    return {match.groups() for match in pattern.finditer(text)}
+
+
 def claim_matches_answer(claim: str, content: str, kind: str = "") -> bool:
     claim_math = _claim_formula(claim, kind)
+    if claim in content and (kind not in _FORMULA_CHECKS or "=" not in claim_math):
+        return True
+    pattern = {"inequality": _INTERVAL, "plane_normal": _VECTOR3}.get(kind)
+    if pattern is not None:
+        results = _structured_results(claim, pattern)
+        if len(results) == 1 and results <= _structured_results(content, pattern):
+            return True
     target = answer_claim_key(claim_math)
     if len(target) > 1:
-        if any(_matching_equations(target, content)):
+        if any(_matching_equations(target, content, kind)):
             return True
-        if claim_math != claim and claim_math in content:
-            return True
-        if kind in _FORMULA_CHECKS and claim_math == claim and not _MATH_SPAN.search(claim):
+        if kind in _FORMULA_CHECKS:
             return any(answer_claim_key(line.strip()) == target for line in content.splitlines())
         return claim in content
     if claim in content or claim_math in content:
@@ -774,21 +928,98 @@ def claim_matches_answer(claim: str, content: str, kind: str = "") -> bool:
     )
 
 
-def _displayed_identity_error(claim, content):
-    target = answer_claim_key(claim, "identity")
+def _check_result_matches_payload(claim, kind, data):
+    if kind in {"function_value", "derivative"}:
+        parts = answer_claim_key(claim, kind)
+        function = _FUNCTION_RESULT.fullmatch(parts[0]) if len(parts) > 1 else None
+        if not function:
+            return
+        _, primes, argument = function.groups()
+        if kind == "function_value":
+            same_argument = not primes and _compare(_real(argument), _real(data["at"]), "Hoành độ đã ghi")[0]
+            same_result = _compare(_real(parts[-1]), _real(data["expected"]), "Giá trị đã ghi")[0]
+        else:
+            same_argument = len(primes) == data.get("order", 1) and argument == str(_variable(data))
+            same_result = _compare(_expression(parts[-1]), _expression(data["expected"]), "Đạo hàm đã ghi")[0]
+        if not same_argument or not same_result:
+            raise CannotVerify("Điểm, bậc đạo hàm hoặc kết quả trong dữ liệu kiểm định khác công thức ghi trong lời giải.")
+    elif kind == "inequality":
+        intervals = _structured_results(claim, _INTERVAL)
+        if len(intervals) == 1 and not any(union in claim for union in (r"\cup", "∪")):
+            lo_bracket, lower, upper, hi_bracket = intervals.pop()
+            shown = _real_set({"intervals": [{
+                "lower": None if lower == "-∞" else lower,
+                "upper": None if upper.endswith("∞") else upper,
+                "left_closed": lo_bracket == "[", "right_closed": hi_bracket == "]",
+            }]})
+            if _compare_sets(shown, _real_set(data["solution"]))[0]:
+                return
+            raise CannotVerify("Tập nghiệm trong dữ liệu kiểm định khác tập nghiệm ghi trong lời giải.")
+    elif kind == "plane_normal":
+        vectors = _structured_results(claim, _VECTOR3)
+        if len(vectors) == 1 and list(map(_real, vectors.pop())) != list(map(_real, data["vector"])):
+            raise CannotVerify("Vectơ trong dữ liệu kiểm định khác vectơ ghi trong lời giải.")
+    elif kind == "horizontal_asymptote":
+        parts = answer_claim_key(claim, kind)
+        if len(parts) == 2 and parts[0] == "y" and re.fullmatch(_NUMBER, parts[1]):
+            if not _compare(_real(parts[1]), _real(data["expected"]), "Tung độ đã ghi")[0]:
+                raise CannotVerify("Tung độ trong dữ liệu kiểm định khác tung độ ghi trong lời giải.")
+
+
+def _legacy_function_check(claim, content, data):
+    parts = answer_claim_key(claim, "identity")
+    function = _FUNCTION_RESULT.fullmatch(parts[0]) if len(parts) > 1 else None
+    if not function:
+        return "identity", data
+    name, primes, argument = function.groups()
+    if primes:
+        if not re.fullmatch(r"[a-z]", argument):
+            return "identity", data
+        kind = "derivative"
+        parameters = {"order": len(primes)}
+    else:
+        try:
+            _real(argument)
+        except (ValueError, SyntaxError, ArithmeticError):
+            return "identity", data
+        kind = "function_value"
+        parameters = {"at": argument}
+
+    definitions = set()
+    for equation in _equations_in_answer(content):
+        definition = _FUNCTION_RESULT.fullmatch(equation[0])
+        if len(equation) < 2 or not definition or definition[1] != name or definition[2]:
+            continue
+        variable = definition[3]
+        if re.fullmatch(r"[a-z]", variable) and (not primes or variable == argument):
+            definitions.add((variable, equation[1]))
+    if "expression" in data:
+        expression = data["expression"]
+        variable = data.get("variable", argument if primes else "x")
+    elif len(definitions) == 1:
+        variable, expression = definitions.pop()
+    elif primes:
+        raise CannotVerify("Cần biểu thức hàm gốc để kiểm tra đạo hàm. Dùng loại derivative.")
+    else:
+        return "identity", data
+    return kind, {**parameters, "expression": expression, "variable": variable, "expected": parts[-1]}
+
+
+def _displayed_identity_error(claim, content, kind):
+    target = answer_claim_key(claim, kind)
     if len(target) < 2:
         return ""
-    for parts in _matching_equations(target, content):
+    for parts in _matching_equations(target, content, kind):
         for left, right in zip(parts, parts[1:]):
             left, left_unit = _split_length_unit(left)
             right, right_unit = _split_length_unit(right)
             if left_unit and right_unit and left_unit != right_unit:
                 continue
-            if not all(_NUMERIC_ARITHMETIC.fullmatch(part) for part in (left, right)):
+            if re.fullmatch(r"[A-Za-z]", left):
                 continue
             try:
-                valid, reason = _compare(_real(left.replace("·", "*")), _real(right.replace("·", "*")), "Phép tính trong lời giải")
-            except (CannotVerify, ValueError, SyntaxError, ArithmeticError):
+                valid, reason = _compare(_real(left), _real(right), "Phép tính trong lời giải")
+            except (ValueError, SyntaxError, ArithmeticError):
                 continue
             if not valid:
                 return reason
@@ -837,9 +1068,14 @@ def validate_claims(content, checks):
             status, reason = "unchecked", "LLM chưa cung cấp dữ liệu đầu vào hợp lệ cho bộ kiểm định này."
         else:
             try:
+                if kind == "identity":
+                    kind, data = _legacy_function_check(claim, content, data)
+                    check_type = kind
                 verified, reason = _VALIDATORS[kind](data)
-                if verified and kind == "identity":
-                    reason = _displayed_identity_error(claim, content)
+                if verified:
+                    _check_result_matches_payload(claim, kind, data)
+                if verified and kind in {"identity", "function_value"}:
+                    reason = _displayed_identity_error(claim, content, kind)
                     verified = not reason
                 status = "verified" if verified else "failed"
             except (CannotVerify, SyntaxError) as exc:

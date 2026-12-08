@@ -26,9 +26,10 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException, status
 
 from orchestrator.llm_client import (
-    FALLBACK_ATTEMPTS, PRIMARY_ATTEMPTS, LLMClient, LLMClientError, repair_attempt_budget,
+    FALLBACK_ATTEMPTS, PRIMARY_ATTEMPTS, LLMClient, LLMClientError, answer_attempt_budget,
+    repair_attempt_budget,
 )
-from orchestrator.orchestrator import PlanValidationError, create_plan
+from orchestrator.orchestrator import PlanValidationError, create_plan, is_multiple_choice
 from orchestrator.response_strategy import ResponseMode
 from state.state_manager import StateManager
 from math_engine.answer_validation import (
@@ -1340,6 +1341,7 @@ MAX_ANSWER_ATTEMPTS = 3
 _ANSWER_RETRY_MESSAGE = (
     "Mình chưa xác nhận được lời giải. Bạn hãy gửi lại câu hỏi để mình thử lại nhé."
 )
+_ANSWER_BUSY_MESSAGE = "Model AI đang bận. Mình chưa sửa và xác nhận được lời giải. Bạn hãy thử lại sau."
 
 
 def _validate_answer_output(result: dict) -> dict:
@@ -1351,6 +1353,7 @@ def _validate_answer_output(result: dict) -> dict:
     return result
 
 
+@answer_attempt_budget()
 def _generate_final_answer(prompt: str, needs_symbolic_compute: bool, *,
                            stage: str = "math", review: bool = False,
                            response_mode: ResponseMode = "auto") -> tuple[str, dict]:
@@ -1365,6 +1368,7 @@ def _generate_final_answer(prompt: str, needs_symbolic_compute: bool, *,
     rejected_claims = {}
     rejected_answers = {}
     unresolved_review = {}
+    failure_status = "failed"
     for attempt in range(1, MAX_ANSWER_ATTEMPTS + 1):
         user_prompt = prompt
         if feedback:
@@ -1383,10 +1387,12 @@ def _generate_final_answer(prompt: str, needs_symbolic_compute: bool, *,
         except ValueError:
             logger.info("Các model chưa trả được lời giải theo định dạng yêu cầu.", exc_info=True)
             break
-        except LLMClientError:
+        except LLMClientError as exc:
             if not feedback:
                 raise
-            logger.exception("Lỗi LLM khi sinh lại lời giải")
+            if exc.rate_limited or exc.status_code == 503:
+                failure_status = "unavailable"
+            logger.warning("Dừng sinh lại lời giải: %s", exc)
             break
 
         content = result.get("content")
@@ -1441,7 +1447,7 @@ def _generate_final_answer(prompt: str, needs_symbolic_compute: bool, *,
             report["review"] = review_results
         return content, report
 
-    report = answer_validation_report("failed", attempt, checks)
+    report = answer_validation_report(failure_status, attempt, checks if failure_status == "failed" else [])
     # Chỉ trả số liệu của lần cuối. Mệnh đề bị bác bỏ chỉ dùng để yêu cầu sửa.
     report["checks"] = []
     if unresolved_review:
@@ -1449,7 +1455,7 @@ def _generate_final_answer(prompt: str, needs_symbolic_compute: bool, *,
             {"criterion": criterion, "status": "failed", "reason": "Lời giải chưa đạt tiêu chí này."}
             for criterion in unresolved_review
         ]
-    return _ANSWER_RETRY_MESSAGE, report
+    return (_ANSWER_BUSY_MESSAGE if failure_status == "unavailable" else _ANSWER_RETRY_MESSAGE), report
 
 
 def _keep_draw_tasks(plan: Dict[str, Any]) -> Dict[str, Any]:
@@ -1549,12 +1555,15 @@ def _answer_math_only(question: str, conversation_id: str, state: Dict[str, Any]
     except LLMClientError as exc:
         if exc.rate_limited:
             raise HTTPException(429, "Các model AI đang chạm hạn mức. Hãy thử lại sau.") from exc
+        if exc.status_code == 503:
+            raise HTTPException(503, str(exc)) from exc
         logger.exception("Lỗi LLM khi tạo lời giải")
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
 
     state_manager.add_turn(conversation_id, question, answer)
     return _new_response(
-        conversation_id, answer, success=report["status"] != "failed", answer_validation=report,
+        conversation_id, answer, success=report["status"] not in {"failed", "unavailable"},
+        answer_validation=report,
     )
 
 
@@ -1609,7 +1618,9 @@ def _explain_after_drawing(
             prompt, plan.get("needs_symbolic_compute", False), stage="explain", review=True,
             response_mode=response_mode,
         )
-        if report["status"] == "failed":
+        if report["status"] == "unavailable":
+            content = "Mình đã vẽ xong hình. " + content
+        elif report["status"] == "failed":
             content = "Mình đã vẽ xong hình. Backend chưa xác nhận được công thức hoặc lời giải."
         return content, report
     except LLMClientError:
@@ -1678,6 +1689,16 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
     if not any(t.get("operation") in DRAW_OPERATIONS for t in tasks):
         return _answer_math_only(current_question, conversation_id, state, plan, response_mode)
 
+    multiple_choice = is_multiple_choice(current_question)
+
+    def answer_without_drawing():
+        answer_tasks = [task for task in tasks if task["operation"] == "answer"]
+        state_manager.set_tasks(conversation_id, answer_tasks)
+        return _answer_math_only(
+            current_question, conversation_id, state_manager.get_state(conversation_id),
+            {**plan, "tasks": answer_tasks}, response_mode,
+        )
+
     # Có task vẽ: chỉ thực thi task vẽ, phần giải thích do LLM cuối đảm nhận.
     draw_plan = _keep_draw_tasks(plan)
 
@@ -1686,14 +1707,26 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
         execution_controller.validate_plan(draw_plan)
         ordered_tasks = execution_controller.sort_tasks(draw_plan["tasks"])
     except (ValueError, TypeError, KeyError) as exc:
+        if multiple_choice:
+            logger.info("Bỏ qua kế hoạch vẽ của bài trắc nghiệm: %s", exc)
+            return answer_without_drawing()
         return _new_response(
             conversation_id, "Kế hoạch được tạo ra không hợp lệ, chưa vẽ gì cả.",
             success=False, errors=[str(exc)],
         )
 
     # 4. Kiểm tra ràng buộc cho TẤT CẢ task trước khi vẽ bất cứ thứ gì
-    validation = _validate_geometry_tasks(ordered_tasks, state, conversation_id)
+    try:
+        validation = _validate_geometry_tasks(ordered_tasks, state, conversation_id)
+    except Exception:
+        if not multiple_choice:
+            raise
+        logger.exception("Lỗi kiểm tra hình của bài trắc nghiệm")
+        return answer_without_drawing()
     if not validation["ok"]:
+        if multiple_choice:
+            logger.info("Bỏ qua hình của bài trắc nghiệm: %s", validation.get("message"))
+            return answer_without_drawing()
         if validation.get("needs_clarification"):
             clarification = validation["message"]
             state_manager.add_turn(conversation_id, current_question, clarification)
@@ -1722,7 +1755,20 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
     state["coordinate_control"] = merged_control
 
     # 6. Thực thi plan: vẽ + cập nhật State
-    exec_result = execution_controller.run(draw_plan, state)
+    if multiple_choice:
+        try:
+            with state_manager.canvas_transaction(conversation_id) as commit:
+                exec_result = execution_controller.run(draw_plan, state)
+                if exec_result["success"]:
+                    commit()
+        except Exception:
+            logger.exception("Lỗi dựng hình của bài trắc nghiệm")
+            return answer_without_drawing()
+        if not exec_result["success"]:
+            logger.info("Bỏ qua hình của bài trắc nghiệm: %s", exec_result.get("errors"))
+            return answer_without_drawing()
+    else:
+        exec_result = execution_controller.run(draw_plan, state)
     logger.info("Execution result: %s", exec_result)
 
     # 7. Lưu constraint đã kiểm tra, ghi lịch sử hội thoại

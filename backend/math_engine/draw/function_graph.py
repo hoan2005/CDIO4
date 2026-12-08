@@ -280,7 +280,10 @@ def draw_function(input_data, state=None):
     lo, hi, count = _range(input_data)
     expression = input_data.get("expression")
     graph = FunctionGraph(expression, lo, hi)
-    markers = _markers(graph, lo, hi, input_data.get("show_intercepts"), input_data.get("show_extrema"))
+    show_extrema = input_data.get("show_extrema")
+    if show_extrema is None:
+        show_extrema = "tangent_at" not in input_data and graph.expr.is_rational_function(X)
+    markers = _markers(graph, lo, hi, input_data.get("show_intercepts"), show_extrema)
     guides = _asymptotes(graph.expr, lo, hi) if input_data.get("show_asymptotes") else []
     if "tangent_at" in input_data:
         x = input_data["tangent_at"]

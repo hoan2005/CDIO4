@@ -412,6 +412,7 @@ export default function CanvasPanel({ onHideCanvas }: { onHideCanvas: () => void
               objects={
                 canvasObjects
               }
+              onSwitchTo2D={() => setCanvasMode('2d')}
               showAxes={showAxes}
               showGrid={showGrid}
               onSendMessage={sendMessage}
