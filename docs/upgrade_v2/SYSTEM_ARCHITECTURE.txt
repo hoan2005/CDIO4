@@ -1,0 +1,287 @@
+VISUALMATH V2 | KIẾN TRÚC TẠI GIAI ĐOẠN 00
+Mốc mã nguồn 3a93ecd0 · 09/12/2026 · UTF-8
+
+01. Mục tiêu và phạm vi
+
+Ghi lại kiến trúc đang chạy, hợp đồng giữa các tầng, các lượt gọi model và
+điểm quyết định tính hợp lệ. Kiến trúc dưới đây mô tả mã nguồn ở thời điểm
+khảo sát. Báo cáo 00_BASELINE.txt lưu cách đo, lệnh chạy và kết quả.
+
+02. Hiện trạng và sơ đồ
+
+  React / Zustand (fontend)
+    | ChatInput + chatService: JSON / NDJSON
+    v
+  FastAPI (main.py -> router/chatbot.py -> chemas/chatbot.py)
+    | media? -> LLM image/audio -> ghép nội dung trích xuất vào đề
+    v
+  xuly_chatbot.xuly_thongtin <---------> StateManager (một tiến trình)
+    |                                  canvas / điểm / constraint / lịch sử
+    +-> Orchestrator.create_plan -> nhánh Python hoặc classify -> plan
+    |                                validate_plan + resolve_plan_references
+    +-> Chỉ trả lời -> lời giải Python chuyên biệt hoặc LLM math
+    +-> Có hình -> lọc, sắp thứ tự task -> _validate_geometry_tasks
+    |       -> ConstructionSolver
+    |       -> CoordinateSolverController + GeometryValidationController
+    |       -> ExecutionController.run -> handlers -> StateManager
+    |       -> xác nhận cục bộ, lời giải Python hoặc LLM explain
+    +-> validate_claims (Python) -> answer_review (LLM) nếu áp dụng
+    +-> message + canvas.add/update/remove + validation
+    v
+  chatService -> useAppStore.applyCanvasDelta -> CanvasPanel
+                                              |-> Konva (Canvas2D)
+                                              +-> Three.js/R3F (Canvas3D)
+
+  Công cụ nối điểm -> POST /canvas/connect-points -> StateManager -> object
+  Xóa toàn bộ hình -> POST /canvas/clear -> StateManager -> delta remove
+  Xóa hội thoại   -> DELETE /conversations/{conversation_id} -> HTTP 204
+
+Phân loại nghiệp vụ
+
+- Đã có đường chạy cho chat chữ/ảnh/âm thanh, stream tiến độ, tạo và cập nhật
+  đối tượng theo plan, nối điểm và xóa toàn bộ hình trực tiếp, dựng điểm phụ
+  thuộc, solver tọa độ và kiểm định từng mệnh đề.
+- Chưa hoàn thiện sự độc lập giữa các hình trùng nhãn, cập nhật đúng nhánh,
+  bảo toàn constraint trên mọi biểu diễn patch, truy xuất nguồn dữ kiện,
+  kiểm tra độ bao phủ của lời giải và đồng bộ theo phiên bản.
+- Chưa thấy đường chạy kéo điểm liên tục hoặc API di chuyển điểm chuyên biệt,
+  bộ tính tổng quát cho mọi bài, kiểm định họ nghiệm lượng giác hoặc tập
+  nghiệm phức. Thao tác kéo trong khung 2D phục vụ pan, 3D dùng OrbitControls.
+
+03. API, schema và vòng đời request
+
+- GET / trả thông điệp giới thiệu. POST /chat trả JSON đồng bộ.
+  ChatRequest mang conversation_id, message, response_mode, image, audio.
+  response_mode nhận auto, concise, standard, detailed. Cần văn bản hoặc
+  tệp. MIME ảnh jpeg/png/webp, tối đa 5 MiB sau giải mã. Âm thanh webm/ogg/m4a,
+  tối đa 2 MiB. Media nằm trong cùng request chat. Router trả 422 khi dữ liệu
+  không hợp lệ/cần gửi lại, 429 khi hết hạn mức, 502 khi trích xuất lỗi.
+- POST /chat/stream dùng chung _run_chat. Worker chạy qua threadpool, đẩy các
+  event progress, result hoặc error qua asyncio.Queue. Wire format là
+  application/x-ndjson; progress nêu stage, provider, model, attempt, limit.
+  result chứa câu trả lời hoàn chỉnh và delta, không stream token lời giải.
+  Lỗi bên trong stream mang mã trạng thái ở event error.
+- Response chat thông thường có conversation_id, success, message (ID, role,
+  content, timestamp và metadata nếu có), canvas với add/update (object) và
+  remove (ID), errors và validation. Lỗi sinh lời giải sau khi vẽ có thể trả
+  success=false kèm delta hình đã commit. Trắc nghiệm có nhánh bỏ hình và
+  tiếp tục giải khi plan/kiểm định/thực thi hình thất bại.
+- POST /canvas/connect-points nhận conversation_id, start_point, end_point
+  theo tên điểm. Kiểm tra tồn tại, bằng số chiều, khác vị trí; trả object line
+  có extent=segment. Backend tạo ID mới cho mỗi request nối hợp lệ.
+  POST /canvas/clear trả delta remove. Cả hai đường gọi Python trực tiếp.
+- main.py tạo FastAPI và CORS cho localhost:5173. chatService.ts dùng
+  localhost:8000. StateManager giữ state trong RAM, dùng RLock và trả deep copy.
+  Transaction rollback Canvas áp dụng ở nhánh thực thi trắc nghiệm. Luồng
+  vẽ thông thường ghi state theo task. _persist_validation chạy best effort
+  sau thực thi, gắn status, method, object_ids và checked_revision.
+- Ví dụ nối A(0,0) và B(3,0) trong hội thoại demo.
+  Input  {"conversation_id":"demo","start_point":"A","end_point":"B"}
+  Output rút gọn {"id":"line_<id>","kind":"line","extent":"segment",
+                   "point_names":["A","B"],"points":[[0,0],[3,0]]}
+- Ví dụ kết quả stream của lượt vẽ.
+  {"type":"progress","data":{"stage":"plan","provider":"Gemini","model":"...","attempt":1,"limit":2}}
+  {"type":"result","data":{"conversation_id":"demo","success":true,
+                           "canvas":{"add":[{"id":"point_A","kind":"point"}],"update":[],"remove":[]}}}
+  Ví dụ lược bỏ các field phụ và metadata của response.
+
+04. LLM và prompt đang sử dụng
+
+  Stage         Nơi gọi                             Vai trò
+  classify      Orchestrator.create_plan             CLASSIFIER_PROMPT chọn ID skill
+  plan          Orchestrator.create_plan             build_planner_prompt tạo JSON plan
+  image         router.chat_with_media               MEDIA_PROMPTS chép nội dung ảnh
+  audio         router.chat_with_media               MEDIA_PROMPTS chép bản ghi
+  check         xuly_chatbot._llm_checker            constraint thiếu bộ kiểm định Python
+  repair        xuly_chatbot._repair_provider        đề xuất sửa sau lỗi constraint cụ thể
+  math          xuly_chatbot._generate_final_answer  sinh lời giải chỉ có toán
+  explain       xuly_chatbot._generate_final_answer  diễn giải sau khi dựng hình
+  answer_review answer_review.review_answer          rà soát lời giải theo năm tiêu chí
+
+- Classifier lỗi dùng regex. Plan đang chạy dùng PLANNER_PROMPT trong
+  planning_skills.py ghép tệp kỹ năng UTF-8 theo danh mục, danh sách operation
+  và user prompt từ prompt.build_orchestrator_user_prompt. ORCHESTRATOR_SYSTEM_PROMPT
+  và bản GROQ trong prompt.py là prompt lớn còn lưu trong source, có dẫn chiếu
+  trong test, không được build_planner_prompt ghép vào route lập kế hoạch trên.
+- 15 tệp kỹ năng dưới backend/orchestrator/skills/ được nạp lúc lập kế hoạch.
+  Có cube, pyramid, projection, construction, plane_geometry, spatial_geometry,
+  graphs, statistics, canvas, algebra_expressions, equations, inequalities,
+  sequences, counting_probability và calculus. Đây là nội dung prompt ứng dụng.
+- Các nhánh cục bộ nhận diện tô mặt tam giác và tính thể tích chóp đáy vuông
+  có thể trả plan trước classify. Nhánh trả lời tự động có _local_answer và
+  chạy validate_claims trước khi dùng. Câu lệnh xóa trên Canvas trống kết thúc
+  sớm. Công cụ nối điểm và xóa toàn bộ đi qua API riêng, không gọi model.
+- final_answer_prompt.py có bản chính, bản Groq, bản concise, hướng dẫn cách
+  trình bày và schema checks. response_mode do người dùng chọn hoặc dùng auto,
+  không có một lượt model chọn phong cách riêng. Dữ liệu đưa vào gồm đề,
+  các lượt gần đây, math_context, mục tiêu, đối tượng Canvas nếu có. Bản dùng
+  sau khi dựng cũng gửi bản tóm tắt operation và tọa độ thu từ state.
+- LLMClient._generate điều phối primary/fallback phân biệt model ID. Mặc định
+  classify ưu tiên Groq khi có khóa. Plan/check/repair ưu tiên Gemini nếu có,
+  math/explain ưu tiên GPT-OSS khi có Groq, review ưu tiên Gemini Flash Lite
+  nếu có Gemini. Image có tuyến Gemini và fallback vision Groq khi phù hợp.
+  Audio dùng Gemini hoặc Whisper/Groq khi chỉ có Groq. Định tuyến đổi theo
+  khóa, cấu hình model và khả năng provider. Groq audio dùng endpoint
+  audio/transcriptions; văn bản/ảnh Groq dùng chat/completions.
+- classify và answer_review có tối đa 1 lượt cho mỗi model trên mỗi lần gọi
+  stage. Các stage khác dùng giới hạn primary 2 và fallback 1, có thể dừng
+  sớm do lỗi provider. Plan bị từ chối schema có thể thử lại kèm phản hồi.
+  Math/explain chia lượt sinh lại trong cùng budget và tránh model vừa báo
+  quá tải trong lượt đó. Repair có budget dùng chung trong một pipeline.
+  Check có thể phát sinh theo từng constraint thiếu validator ở vòng fallback.
+  Một lượt đủ classify, plan, math/explain, review thường có 4 lần gọi khi
+  mọi lượt đầu thành công. Mỗi loại tệp có một stage riêng nếu đi tới trích xuất.
+- llm_models chỉ ghi stage/model đã được chọn, loại trùng. Progress trước
+  request_once phản ánh lượt thử. request_once hỗ trợ callback usage cho
+  backend/eval/model_benchmark.py. Payload chat hiện chưa tổng hợp input/output
+  token hoặc cung cấp bộ đếm và thời gian theo stage.
+
+05. Công cụ hình học và bộ tính đang nối vào runtime
+
+- Các thao tác handler vẽ. draw_point, draw_line (đoạn hoặc đường), draw_line_plane,
+  draw_polygon_2d, draw_polygon_3d, draw_angle, draw_equal_segments,
+  draw_ellipse, draw_circle, draw_hyperbola, draw_plane, draw_cube,
+  draw_pyramid, draw_prism, draw_sphere, draw_cone, draw_cylinder,
+  draw_function, draw_area_between, draw_histogram. Tổng theo registry là
+  20 khóa, tương ứng 19 hàm vì draw_line_plane dùng chung handler draw_plane.
+- update_object và remove_object là nhánh riêng trong ExecutionController.
+  answer và clarify được controller xử lý ở cấp plan. draw_2D.py, draw_3D.py,
+  draw_2D_3D.py và function_graph.py tạo payload theo loại. function_graph
+  dùng SymPy để phân tích hàm, tìm điểm đặc biệt/tiệm cận và lấy mẫu đồ thị
+  hoặc miền giữa hai hàm. Histogram dựng cột từ nhóm và tần số.
+- 10 phép dựng chính, cộng alias intersection của line_intersection.
+  midpoint, point_on_line, perpendicular_foot, plane_perpendicular_foot,
+  line_intersection, parallel_point, perpendicular_point, angle_bisector,
+  circle_boundary và tangent_point. Hình chiếu lên mặt phẳng có thể dùng
+  ba đỉnh hoặc tham chiếu mặt phẳng thích hợp. Đường thẳng, đường tròn và
+  mặt phẳng được ConstructionSolver phân giải theo metadata sẵn có.
+- math_handlers mặc định trong ExecutionController cũng ánh xạ thao tác vẽ,
+  không cung cấp bộ giải phương trình chung. Bộ tính độc lập đã nối gồm lời
+  giải cục bộ chóp đáy vuông, tính đồ thị/miền và các callback SymPy/SciPy/
+  số học trong answer_validation.py. Kết quả validator đối chiếu lời giải
+  được sinh từ trước. Các helper depend_on.py, Trigonometry/simplify_trig.py,
+  Geometry/line/create_line.py, remove/remove_2D.py và cụm solver cũ trong
+  draw/draw_point.py, draw/ToaDo.py không được registry chat hiện hành gọi.
+  Sự hiện diện của helper lượng giác không đồng nghĩa với hỗ trợ họ nghiệm.
+
+06. Định danh, tọa độ và Dependency Graph
+
+- canvas_objects đánh theo object ID. Đa số handler dùng <kind>_<8 hex UUID>,
+  điểm riêng dùng point_<tên>. label dùng hiển thị và có thể trùng. Update
+  giữ object ID. resolve_plan_references ưu tiên ID, sau đó alias/nhãn/đỉnh
+  rồi focus phù hợp, hỏi rõ khi không phân giải được. Chỉ áp dụng cho update/
+  remove ở bước này.
+- Tọa độ tồn tại song song ở position, coordinates, vertices dạng map,
+  points đi cùng point_names, center/center_name và schema cũ. Điều khiển
+  tọa độ dùng source, fixed, editable, có cả map object lẫn map theo tên
+  trong state. _collect_state_points ưu tiên point object, sau đó điền từ
+  hình chứa điểm. _validate_geometry_tasks dùng chung pool theo tên, giữ
+  tọa độ cũ cho task tạo mới nếu tên đã có.
+- Đồ thị task của mỗi plan. task.depends_on tham chiếu task ID. validate_plan
+  kiểm tra kiểu, ID, tham chiếu và vòng. ExecutionController sắp thứ tự và
+  bỏ qua task có dependency thất bại. _keep_draw_tasks lọc phần trả lời khỏi
+  lượt thực thi hình.
+- Đồ thị hình trong mỗi hội thoại. geometry_model.points[label] giữ tọa độ
+  đầu tiên và danh sách object_ids. geometry_model.objects[id] giữ loại hình,
+  chiều, point_names, dependencies, constraints. geometry_model.constructions
+  ánh xạ nhãn điểm đích sang spec. geometry_model.dependents đảo các cạnh
+  depends_on theo nhãn. Ví dụ M=midpoint(A,B) tạo A -> M và B -> M.
+  dependencies trên object cũng là danh sách tên điểm. Trùng nhãn gộp nút.
+- StateManager dựng lại chỉ mục khi thêm/sửa/xóa. Cập nhật hình chạy
+  recompute_dependents để tính lại toàn bộ construction rồi đồng bộ tọa độ
+  tới bản sao trong các loại hình. Closure dependents có dùng ở bước chọn
+  constraint khi cập nhật, trong khi vòng thực thi construction chưa dùng
+  closure để giới hạn phạm vi. Xóa có quét hình cùng điểm và nhánh phụ thuộc.
+- Ví dụ M trung điểm A(0,0), B(4,0) cho M(2,0). Sửa A thành (2,0) cho M(3,0).
+  Nếu N là trung điểm C(10,0), D(14,0), N vẫn đi qua hàm dựng ở baseline dù
+  không có tọa độ đổi để đưa N vào canvas.update.
+
+07. Constraint Solver và kiểm định hình
+
+1. _validate_geometry_tasks đọc tọa độ, control, constraint, construction,
+   kiểm tra chiều, số hữu hạn, thu constraint có liên quan và dựng điểm
+   phụ thuộc. Chế độ sketch có thể chuyển ràng buộc độ dài thành nhãn số đo.
+2. GeometrySolverPipeline gọi CoordinateSolverController. ConstraintNormalizer
+   giữ constraint gốc bên ngoài solver, chuẩn hóa phần giải được, giữ điểm bị
+   khóa và chọn gauge anchors tối thiểu. Các constraint chỉ kiểm định vẫn
+   được đưa theo tới bước kiểm định. 2D ưu tiên PlaneGCSAdapter, 3D ưu tiên
+   PySlvsAdapter. SciPy least_squares được dùng khi backend native thiếu binding,
+   lệch API, quá khả năng hoặc không biểu diễn được loại constraint. Thất
+   bại số của solver native không mặc nhiên chuyển sang SciPy.
+3. Pipeline thử tối đa bốn cấu hình anchor tùy chẩn đoán. Sau khi giải,
+   GeometryValidationController dựng lại construction nếu có callback và
+   dùng ConstraintDispatcher kiểm định ứng viên độc lập. Đường chạy đầu
+   tắt LLM. Fallback có thể gọi check cho constraint chưa hỗ trợ và repair
+   khi có lỗi xác định. Commit hình sau kiểm định. Không có constraint cần
+   giải thì trả mức not_required ở bước hình.
+4. Dispatcher có 18 khóa Python. perpendicular_lines, parallel_lines,
+   right_triangle, obtuse_angle, isosceles_triangle, equilateral_triangle,
+   equal_length, segment_length, perpendicular_line_plane, point_on_line,
+   point_on_segment, midpoint, angle_between_planes, angle_line_plane,
+   parallelogram, circle_radius, ellipse_parameters, ellipse_axes.
+   sketch_measurements có kiểm tra nhất quán nhãn độ dài riêng.
+5. Kết quả Python đúng có status verified và method python. Controller hình
+   phân biệt python_verified, mixed_llm và mức lỗi/chưa đủ kiểm định.
+   ALLOW_LLM_SUPPORTED=True cho phép geometry validation thành công với
+   status llm_supported. Nhãn verified_geometry lấy từ mục verified.
+   Constraint bị đổi có thể về pending trước khi lưu kết quả theo revision.
+
+08. Kiểm định lời giải và điều kiện verified
+
+- 24 khóa của _VALIDATORS. identity, function_value, derivative, tangent,
+  polynomial_roots, rational_equation, radical_equation, linear_system,
+  inequality, expression_domain, polynomial_division, integer_arithmetic,
+  substitution, percentage, sequence, combinatorics,
+  binomial_probability, hypergeometric_probability, descriptive_statistics,
+  polynomial_integral, horizontal_asymptote, plane_normal, pyramid_volume,
+  geometry. Các validator có phạm vi miền/kiểu dữ liệu riêng. Ví dụ nghiệm đa
+  thức hữu tỉ tối đa bậc 8 trên số thực, tích phân đa thức hệ số hữu tỉ và
+  geometry xác minh quan hệ đã hỗ trợ qua dispatcher với allow_llm=False.
+- validate_claims giới hạn 32 mục, claim tối đa 500 ký tự. Nó kiểm tra tương
+  ứng với đoạn hiển thị, giải dữ liệu đã khai báo, đối chiếu kết quả với
+  công thức hiển thị cho một số loại và trả verified, failed hoặc unchecked.
+  Đối chiếu trực tiếp một phần cho function_value, derivative, inequality,
+  plane_normal, horizontal_asymptote. identity/function_value còn so các
+  bước đẳng thức nhận diện được. polynomial_roots kiểm đủ tập trong input
+  nhưng chưa kiểm đủ tập được văn bản hiển thị.
+- review_answer dùng năm tiêu chí final_formula, expansion, substitution,
+  units, figure_consistency. Mỗi tiêu chí có passed, failed, not_applicable
+  hoặc unchecked. Bộ Python kiểm tốt các biểu thức có cấu trúc. Tính đầy đủ
+  và đơn vị/ngữ cảnh nhìn chung còn dựa vào lời rà soát theo prompt.
+- _generate_final_answer yêu cầu sinh lại nếu check hoặc review thất bại.
+  Nếu mọi check do model đề xuất đều verified và có ít nhất một check thì
+  có thể ra verified, trừ khi review có unchecked hoặc lỗi chưa giải quyết.
+  Thiếu check cần thiết, check unchecked hoặc fallback văn bản có thể ra
+  partial. Có lời rà soát passed và không có phép kiểm bắt buộc theo nhánh
+  hiện tại có thể ra reviewed. Có nhánh not_required, failed và unavailable.
+  Lời giải Python cục bộ tự kiểm danh sách check nội bộ trước verified.
+- Ví dụ polynomial_roots nhận roots=[-1,1] cho x^2-1 trong khi content chỉ
+  có x=1. Kết quả baseline với reviewer giả lập chấp nhận là verified,
+  checks.passed=1. Đây là lỗi đối chiếu và độ bao phủ.
+
+09. Đồng bộ Frontend–Backend
+
+- chatService.ts dùng fetch, base64 Reader và TextDecoderStream, gom dòng
+  NDJSON rồi trả result. useAppStore tạo UUID hội thoại, lưu tiến độ/mode,
+  cập nhật tin nhắn và áp add -> update -> remove theo ID. Khi nhận lỗi sau
+  dựng nhưng vẫn có response/delta, store xử lý delta trả về. CanvasPanel chia
+  đối tượng theo 2D/3D, chuyển chế độ theo delta và render từ Zustand.
+- Canvas2D chạy Konva (pan, zoom, trục, marker/đồ thị). Canvas3D dùng R3F,
+  drei và camera orbit. canvasPointTargets hợp nhất đích nối theo tên, có
+  thể mất phân biệt điểm cùng nhãn. Nối điểm thao tác hai đích và gọi API
+  trực tiếp. Xóa đối tượng riêng từ giao diện gửi câu chat kèm ID. Clear
+  và delete conversation dùng endpoint trực tiếp.
+- Backend lưu revision nội bộ. ChatResponse/CanvasDelta không truyền revision
+  và Frontend không dùng optimistic concurrency hoặc tải lại snapshot qua API.
+  Thao tác UI về kích thước khung, pan/zoom/orbit là trạng thái hiển thị cục bộ.
+
+10. Phương án audit, thay đổi, test và nghiệm thu
+
+Truy vết theo phần đăng ký handler và điểm vào runtime thay vì suy từ tên
+module. Phân tích lỗi theo nhãn/provenance, phiếu kiểm định và tham chiếu
+mã nguồn. SYSTEM_ARCHITECTURE.txt được tạo mới, không thay class, function,
+API, schema, code Frontend/Backend, prompt hay kỹ năng. Regression mới, lệnh,
+kết quả, rủi ro và rollback ghi trong 00_BASELINE.txt và KNOWN_LIMITATIONS.txt.
+Trước/sau giai đoạn, request và response giữ cùng nghiệp vụ. Mục kiến trúc
+được nghiệm thu là sơ đồ và kiểm kê thực trạng, với giới hạn về đo live được
+ghi riêng trong baseline. Rollback báo cáo này bằng cách hoàn tác file tài liệu.

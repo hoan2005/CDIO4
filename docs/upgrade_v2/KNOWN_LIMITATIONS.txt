@@ -1,0 +1,115 @@
+VISUALMATH V2 | GIỚI HẠN ĐÃ BIẾT TẠI GIAI ĐOẠN 00
+Mốc mã nguồn 3a93ecd0 · 09/12/2026 · UTF-8
+
+01. Mục tiêu và hiện trạng
+
+Ghi lại giới hạn có bằng chứng, điều kiện kích hoạt và phạm vi quan sát để
+người làm các giai đoạn sau tái kiểm được. Tám ca xác nhận bằng regression
+được mô tả chi tiết trong 00_BASELINE.txt mục 03. Kiến trúc và hợp đồng
+API trước/sau khảo sát được ghi trong SYSTEM_ARCHITECTURE.txt.
+
+02. Lỗi đã tái hiện và tác động
+
+1. Hai hình cùng tên có thể bị sửa chung dù object ID khác nhau.
+   Nút của đồ thị điểm dùng nhãn theo hội thoại. Nếu một người học dựng
+   hai tam giác ABC, thao tác chỉnh đỉnh trong một tam giác có thể hiện
+   delta sửa cả hai. testcase 01.
+
+2. Tọa độ của hình mới bị ghi đè khi nhãn trùng.
+   Pool tọa độ của _validate_geometry_tasks giữ tọa độ cũ cho thao tác
+   tạo mới khi nhãn có sẵn. Tam giác thứ hai có vị trí yêu cầu khác vẫn
+   được vẽ chồng. testcase 02.
+
+3. Cập nhật qua position có thể làm sai độ dài đã lưu.
+   Bộ chọn constraint chỉ thu điểm bị ảnh hưởng từ coordinates, trong
+   khi patch thực thi chấp nhận cả position. Với AB=3, sửa A từ (0,0)
+   sang (1,0) và B giữ ở (3,0), khoảng cách quan sát còn 2. testcase 03.
+
+4. Dựng lại cả nhánh độc lập.
+   Khi thay A và chỉ M phụ thuộc A, ConstructionSolver vẫn chạy cả
+   dựng N độc lập vì nhận mọi construction. Phiên bản hiện tại có thể
+   không sinh delta thừa khi kết quả bằng tọa độ cũ, nhưng tăng chi phí.
+   testcase 04 đo 2 lần dựng thay vì 1.
+
+5. Độ bao phủ nghiệm phụ thuộc payload do model khai.
+   Ví dụ content x=1 và roots=[-1,1] vẫn đạt kiểm định x²=1. Bộ kiểm
+   kiểm đúng tập nghiệm trong payload nhưng không đối chiếu đủ tập
+   nghiệm hiển thị. testcase 05.
+
+6. Chưa xác minh họ nghiệm lượng giác.
+   Ví dụ sin(x)=1/2 chỉ có x=π/6. Nếu review chấp nhận, phép thế đạt
+   ở một điểm đủ làm báo cáo verified. Nghiệm trên toàn trục thực
+   đòi hai họ tuần hoàn. testcase 06.
+
+7. Chưa xác minh nghiệm số phức.
+   Ví dụ x²+1=0 trên C với nghiệm {-i,i} bị parser số thực từ chối.
+   Backend chỉ so tập nghiệm thực của đa thức bằng bộ kiểm hiện có.
+   testcase 07.
+
+8. Kiểm định có thể dùng tọa độ minh họa như dữ kiện.
+   Ví dụ phác tam giác với A=(0,0), B=(3,0) không chứng minh AB=3.
+   check geometry vẫn xác nhận nếu model khai nguồn
+   problem_or_derivation. Chưa có nguồn độc lập để so với đề.
+   testcase 08.
+
+Sai số của reviewer trong ca 05, 06, 08 được giả lập. Bằng chứng là cổng
+backend chấp nhận payload sai nếu reviewer bỏ sót. Chưa định lượng hành vi
+của model hoặc giáo viên trên các đề tương ứng.
+
+03. Giới hạn bổ sung xác định qua source hoặc môi trường
+
+- Định danh và state. State lưu trong RAM nên mất khi tiến trình khởi động lại.
+  Worker độc lập có thể giữ state riêng. Object point_<tên> và
+  geometry_model.points[label] chưa có namespace theo hình. Khóa constraint
+  mới f"{task_id}_c{index}" có thể đụng giữa hai lượt dùng lại task ID.
+  RLock bảo vệ thao tác của state. Luồng chat thường đọc snapshot rồi thực
+  thi theo task, chưa dùng revision để kiểm soát cập nhật đồng thời từ client.
+  Đây là rủi ro suy từ source, chưa được kiểm thử tải.
+- Solver hình. Chỉ một tập con ràng buộc có biểu diễn trong solver số. Ràng
+  buộc khác đi bước kiểm định. Native 2D/3D bị skip do thiếu bindings ở môi
+  trường khảo sát, không kết luận về khả năng triển khai native. Ca đo dùng
+  SciPy least_squares. Một số hình dùng llm_supported và được commit theo
+  mixed_llm. Trạng thái này khác với nhãn kiểm định Python.
+- Toán và chứng minh. Mã hiện có kiểm biểu thức, tập hợp và một số công thức
+  có cấu trúc. Rà soát chứng minh, đơn vị và đối chiếu hình dựa thêm vào LLM.
+  Bộ so khớp đơn vị trong công thức nhận diện có giới hạn. Tập nghiệm tuần
+  hoàn, số phức và bao phủ nhiều mục tiêu trong một bài còn thiếu cổng kiểm
+  tổng quát. Có thể đạt phần kiểm phép tính mà vẫn bỏ sót mục tiêu.
+- Canvas. Browser nhận delta chốt cuối, không có giao thức preview/commit
+  cho kéo điểm với constraint hoặc version để tái đồng bộ giữa client.
+  Pan/zoom và orbit là thao tác camera. Tạo hình tổng quát theo chat, nối và
+  xóa toàn bộ là công cụ trực tiếp. Thao tác xóa riêng còn gửi câu chat.
+  Chưa có số đo FPS, độ trễ kéo hoặc kiểm thử trình duyệt 2D/3D trong giai đoạn.
+- Telemetry. NDJSON có tiến độ theo lượt thử. llm_models ghi stage/model
+  được chọn, không phải tổng lần thử. Chưa có log tổng hợp token input/output
+  và độ trễ request online. Hai domain provider không phân giải được trong
+  sandbox. Baseline fixture chỉ đo CPU và luồng xử lý nội tại.
+- Build. Chunk JS lớn nhất 1.817,28 kB trước gzip, Vite phát cảnh báo ngưỡng
+  500 kB. Chưa đo tải hoặc render trên trình duyệt từ số liệu này.
+
+04. Phương án ghi nhận và phạm vi các thay đổi
+
+Ưu tiên test xác định và dẫn từ assertion tới hàm tương ứng. Giữ riêng
+rủi ro quan sát từ code hoặc điều kiện môi trường. File KNOWN_LIMITATIONS.txt
+được tạo mới. Class/method thêm chỉ nằm trong test_upgrade_v2_baseline.py,
+gồm GeometryBaselineTests và VerificationBaselineTests, liệt kê ở mục 03
+của 00_BASELINE.txt. Không có thay đổi API/schema, prompt, frontend,
+backend runtime, AGENTS.md hoặc SKILL.md. Hai tệp hướng dẫn mang tên đó
+không có trong repo tại mốc kiểm tra. Các prompt ứng dụng vẫn được nạp như
+trước. Luồng nghiệp vụ trước và sau đều như trong sơ đồ kiến trúc.
+
+05. Kiểm thử, rủi ro còn lại, rollback và nghiệm thu
+
+- Lệnh ghi trong 00_BASELINE.txt mục 12–14. Suite cũ ngoại tuyến chạy 143
+  test, 141 phương thức hoàn tất đạt, 0 failure/error, 3 mục skip gồm
+  hai subtest native trong một phương thức và một test live. Suite có
+  regression chạy 151 test, 8 failure từ test mới, 0 error, 3 mục skip.
+  Frontend đạt 2 tệp test và build. Dry-run benchmark đã chạy.
+- Tám lỗi còn mở. Kiểm định mô hình thật, solver native, media với provider
+  thật, độ trễ qua HTTP và hiệu năng trực quan vẫn chưa được đo. Fixture
+  giữ tính lặp lại nhưng chưa đại diện mọi hình hoặc mọi loại đề bài.
+- Rollback tài liệu bằng hoàn tác tệp này. Nếu cần hoàn tác riêng regression
+  mới, gỡ test_upgrade_v2_baseline.py. Giữ lịch sử CHANGELOG khi cập nhật
+  bằng một mục mới theo giai đoạn.
+- Nghiệm thu báo cáo giới hạn theo bằng chứng của Phase 00. Việc sửa lỗi
+  và triển khai giai đoạn 01 chưa thuộc lần thay đổi này.

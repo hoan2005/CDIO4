@@ -20,6 +20,7 @@ class ChatRequest(BaseModel):
     conversation_id: str
     message: str
     response_mode: ResponseMode = "auto"
+    selected_object_ids: list[str] | None = Field(default=None, max_length=20)
     image: ChatImage | None = None
     audio: ChatAudio | None = None
 

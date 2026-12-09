@@ -1,0 +1,273 @@
+VISUALMATH V2 | 01 GEOMETRY OBJECT & PROBLEM CONTEXT MANAGEMENT
+09/12/2026 · UTF-8 · Mốc đối chiếu Phase 00 tại 3a93ecd0
+
+01. Mục tiêu
+
+Định danh điểm, đối tượng, cạnh và nhóm độc lập với ký hiệu. Phân giải
+tham chiếu trước khi dùng dữ liệu hình. Thu hẹp context của planner và
+lời giải theo bài, lựa chọn, đối tượng và phụ thuộc liên quan.
+
+02. Hiện trạng trước khi sửa
+
+State có object ID nhưng chỉ mục và phần lớn nghiệp vụ hình chạy theo
+tên điểm. Hai object ABC có thể cùng lấy một bộ tọa độ. Plan sửa/xóa có
+resolver, các ý định khác phần lớn dựa vào tên hoặc model. Cả planner và
+lời giải có thể nhận gần như toàn bộ đối tượng ở Canvas.
+
+03. Nguyên nhân
+
+- Nhãn dùng chung trong geometry_model, coordinate_control và constraints,
+  thiếu ID cho điểm nhúng trong đa giác/khối và cạnh dùng chung.
+- Kiểm định chuẩn hóa tất cả tọa độ theo tên trong hội thoại. Task mới gặp
+  nhãn có sẵn có thể giữ tọa độ hình trước. Constraint lưu theo task ID
+  thường lặp lại giữa các lượt.
+- Resolver chưa có phạm vi nhóm, ý định, lựa chọn truyền từ Frontend và
+  điều kiện phát hiện nhiều đối tượng cùng phù hợp.
+- Prompt lấy nguyên lịch sử và toàn bộ hình từ snapshot, thiếu nguồn
+  gốc có cấu trúc cho tọa độ và ràng buộc.
+
+04. Phương án và lý do
+
+Dùng Geometry Registry đánh khóa bằng ID. Gắn liên kết giữa schema hiển
+thị kiểu cũ và registry bằng point_ids, group_ids, construction_refs
+và point_refs. Giữ cấu trúc tọa độ đã được renderer và solver hiện tại
+hỗ trợ. Phép tính nhận một phép chiếu alias cục bộ, chỉ ghi kết quả về
+các ID đã ràng buộc. Cách này giữ handler, solver và payload hình cũ,
+đồng thời phân biệt được hai nhãn A trong cùng một request.
+
+Tạo nhóm riêng cho hình mới nếu không chỉ định nhóm có chủ đích. Có
+thể lưu nhiều membership. Một cạnh được xác định bởi cặp ID đầu mút,
+vì vậy hai hình dùng chung cạnh khi cùng dùng hai ID điểm đó. Không
+suy membership từ khoảng cách hoặc tọa độ của hình mới.
+
+Với snapshot cũ, adapter giữ object ID, dùng ID điểm có sẵn nếu xác
+định được, cấp ID suy ra ổn định cho điểm nhúng và giữ ánh xạ sau khi
+đã nạp. Hình mới ghi quan hệ tường minh. Với dữ liệu legacy thiếu
+liên kết, việc khôi phục dựa vào topology, nhãn và tọa độ phù hợp.
+
+05–06. Tệp và symbol
+
+Tệp mới
+
+- backend/geometry_validator/geometry_registry.py. NameManager,
+  build_registry, new_id, legacy_id, remap_geometry, constraint_refs,
+  dependency_closure, related_objects, provenance, propagate_coordinates
+  và measure_canvas_object. Registry có points, objects, edges, groups,
+  constructions, dependents, construction_objects và chỉ mục tra ký hiệu.
+- backend/orchestrator/geometry_bindings.py. prepare_geometry và
+  restore_geometry ràng buộc plan và chiếu solver. Các hàm nhận diện dữ
+  kiện định vị hoặc độ dài dùng đề gốc để gắn provenance. Bố cục mặc định
+  tránh hai đa giác minh họa mới có bộ tọa độ trùng hoàn toàn nếu không
+  có điểm chung hoặc tọa độ hay mốc trục được đề chỉ định.
+- backend/orchestrator/problem_context.py. ProblemContext, retrieve_context,
+  scoped_context, point_candidates, resolve_object, plan_recent_base_midpoint.
+  Các trường ProblemContext gồm problem_id, question, selected_object_ids,
+  target_object_ids, target_group_ids, givens, assumptions, canvas_revision,
+  data_provenance.
+- backend/test/test_upgrade_v2_object_context.py. GeometryObjectContextTests,
+  danh mục ở mục 12.
+- docs/upgrade_v2/01_OBJECT_CONTEXT.txt. Báo cáo này.
+
+Tệp sửa
+
+- backend/state/state_manager.py. StateManager tạo geometry_registry,
+  canvas_revision, problem_context và selected_object_ids. Thêm
+  _refresh_registry, _canvas_changed, _bind_constraint, rename_geometry,
+  set_problem_context và select_objects. get_dependent_object_ids dùng ID
+  để tìm phụ thuộc. canvas_transaction kiểm tra revision trước commit.
+  add_object/update_object/remove_object/clear_canvas cập nhật registry.
+- backend/geometry_validator/geometry_model.py. object_points và
+  apply_point_coordinates tiếp nhận reference_points và đọc đỉnh legacy
+  từ vertex_names/vertices tương ứng. Giữ hàm tương thích dành cho baseline.
+- backend/controller/execution_controller.py. execute_task lan truyền
+  tọa độ theo ID. commit_result lưu point_ids, group_ids, reference_points,
+  construction_refs, base_edge khi có và hỗ trợ xóa điểm nhúng qua ID.
+- backend/orchestrator/orchestrator.py. validate_plan cấp ký hiệu điểm
+  khi chỉ có position và phân biệt danh sách ký hiệu đã dùng với tập
+  điểm truy xuất. Orchestrator.create_plan truy xuất context.
+  resolve_plan_references và resolve_answer_context xác nhận tham chiếu
+  qua ID và lựa chọn đã có. Có operation reference_object, rename_object,
+  select_object, measure_object bên cạnh các operation tạo/sửa/xóa.
+- backend/orchestrator/planning_skills.py. PLANNER_PROMPT mô tả
+  point_refs, group_ids, base_edge và phạm vi tham chiếu.
+- backend/orchestrator/prompt.py. build_orchestrator_user_prompt nhận
+  problem_context và constraints đã truy xuất.
+- backend/orchestrator/skills/canvas.md và construction.md. Cập nhật
+  cách dùng ID, nhóm, đổi tên/đo và phép dựng từ hình đã có.
+- backend/controller/xuly_chatbot.py. xuly_thongtin truy xuất và xác
+  nhận phạm vi, bind ID rồi mới gọi bộ kiểm định. _validate_geometry_tasks
+  nhận phép chiếu solver cục bộ. _persist_validation dùng ID riêng khi
+  lưu constraint mới, có point_refs và provenance. _run_object_intents
+  xử lý tham chiếu, chọn, đổi tên và đo. _scoped_answer_points,
+  _answer_math_only và _explain_after_drawing dùng context thu hẹp.
+  connect_canvas_points nhận ID hoặc tên legacy không mơ hồ.
+- backend/controller/final_answer_prompt.py. build_final_answer_user_prompt
+  thêm problem_context, constraints và yêu cầu phân biệt nguồn tọa độ.
+- backend/chemas/chatbot.py và backend/router/chatbot.py. ChatRequest
+  nhận selected_object_ids tùy chọn. _run_chat và chat_with_media chuyển
+  giá trị vào controller khi client gửi trường này.
+- fontend/src/types/index.ts. CanvasObject có point_ids/group_ids tùy
+  chọn, ChatRequest/ChatResponse có selected_object_ids tùy chọn.
+- fontend/src/store/useAppStore.ts. sendMessage gửi lựa chọn hiện tại,
+  đồng bộ chọn theo phản hồi của select_object.
+- fontend/src/components/canvas/CanvasPanel.tsx. Nối lựa chọn từ
+  Canvas2D/Canvas3D với Zustand.
+- fontend/src/components/canvas/Canvas2D.tsx và Canvas3D.tsx. Handler
+  nối điểm dùng pointReference cho thao tác nhấn và API. Điểm cùng nhãn
+  có ID khác nhau được nhận là hai đích riêng.
+- fontend/src/utils/canvasPointTargets.ts. CanvasPointTarget.id,
+  pointReference và getCanvasPointTargets ưu tiên ID, giữ tên làm
+  fallback cho payload cũ.
+- fontend/src/components/chat/ObjectList.tsx. Chọn hình theo ID. Hiện
+  thứ tự phân biệt các mục có cùng nhãn.
+- fontend/tests/point-connection.test.mjs. Harness nạp helper ID thật,
+  giữ assertion nối lại theo nhãn cũ và thêm ca hai điểm A khác ID.
+- docs/upgrade_v2/CHANGELOG.txt. Ghi thêm mục giai đoạn 01.
+
+Không di chuyển hoặc xóa tệp. Các báo cáo Phase 00 giữ nguyên.
+
+07–08. Nghiệp vụ trước và sau, luồng mới
+
+Trước đây nhãn chọn tọa độ. Hiện ID xác định danh tính, nhãn dùng cho
+lệnh và hiển thị. Nhãn tự cấp chạy A..Z, A₁..Z₁ rồi tiếp tục. Khi người
+dùng chỉ định trùng nhãn ở các hình độc lập, giữ ký hiệu trong nhóm riêng.
+NameManager kiểm tra xung đột đổi tên trong những nhóm điểm đang thuộc.
+
+  Chat hoặc thao tác UI
+    -> retrieve_context (đề, lựa chọn, tham chiếu, bài đang hoạt động)
+    -> scoped_context (hình, nhóm, phụ thuộc và constraint cần dùng)
+    -> Python chọn nhánh cục bộ hoặc LLM đề xuất plan
+    -> resolver xác nhận operation/ID
+    -> prepare_geometry (đặt ID, nhóm, tên và ánh xạ cục bộ)
+    -> solver/validator hiện có -> restore_geometry
+    -> kiểm revision -> commit state và delta
+    -> context lời giải chỉ chứa hình được xác định
+
+Đổi tên cập nhật các biểu diễn hiển thị của điểm và giữ cạnh phụ thuộc
+theo ID. Xóa điểm xác định các đối tượng có cùng ID và phép dựng phụ
+thuộc. Đo diện tích đa giác 2D, chu vi đa giác hoặc độ dài đoạn trả số
+đo theo đơn vị tọa độ Canvas. Đây là kết quả đo hình dùng cho thao tác
+MEASURE. Bài toán học dùng dữ kiện đề gốc và provenance trong context.
+
+09. Ví dụ
+
+- Sau khi tạo ABC với AB=4, tạo thêm ABC và AB=6 cho hai nhóm và hai cặp
+  ID đầu mút. Mỗi constraint chứa point_refs.segment riêng.
+- input.point_refs={"A":"pt_…"} biểu thị dùng chính điểm A của hình khác.
+  Hai nhóm có thể cùng giữ pt_…, hoặc dùng chung cạnh khi cả A và B trùng ID.
+- Gửi POST /chat với message "Tính diện tích tam giác ABC." và
+  selected_object_ids=["object_…"] thì lời giải chỉ nhận ABC được chọn
+  cùng phụ thuộc cần thiết. Nếu có hai ABC và chưa phân giải được, trả
+  yêu cầu chọn hình.
+- Sau khi tạo hình có base_edge=["A","B"], "Vẽ trung điểm cạnh đáy hình
+  vừa tạo" dựng midpoint từ hai ID của nhóm mới. Thiếu cạnh xác định
+  thì yêu cầu chỉ rõ đầu mút.
+- POST /canvas/connect-points giữ start_point/end_point dạng chuỗi.
+  Client mới có thể gửi pt_… hoặc ID legacy, client cũ dùng nhãn duy nhất.
+
+10–11. Tác động Frontend, Backend và hướng dẫn
+
+API chat đồng bộ và NDJSON giữ khả năng đọc request cũ. Delta hình thêm
+metadata ID, vẫn giữ tọa độ và nhãn cho renderer. Chọn đối tượng trên
+Canvas hoặc danh sách gắn với request chat. Backend giữ ID và đối chiếu
+revision ngay trước commit. Không bổ sung dependency hoặc đổi công nghệ.
+
+Không có AGENTS.md hoặc SKILL.md của repo khi khảo sát. Đã đọc baseline,
+các tệp kỹ năng và source liên quan. Prompt thay đổi trong planner,
+lời giải và hai tệp kỹ năng ứng dụng nêu ở mục 05–06.
+
+12. Regression
+
+- Hai ABC khác ID và group, AB=4/6 có constraint riêng.
+- Hai ABC trong cùng plan vẫn độc lập.
+- Hai nhóm dùng chung một điểm khi có chỉ định, đoạn nối giữ membership.
+- Hai nhóm dùng chung cạnh giữ một ID cạnh cho một cặp đầu mút.
+- Đổi tên giữ ID phụ thuộc và xóa điểm gỡ hình phụ thuộc.
+- Đo diện tích đúng ABC được chọn, yêu cầu mơ hồ dừng để hỏi.
+- HTTP chat truyền lựa chọn vào prompt lời giải.
+- Thêm 20 hình độc lập giữ nguyên payload cho hình đã chỉ định.
+- Snapshot legacy giữ object ID và nối điểm theo nhãn duy nhất.
+- Cấp tên tự động và từ chối đổi tên xung đột.
+- Cập nhật một ABC theo ID chỉ đổi hình đó.
+- Dựng trung điểm của cạnh đáy trên nhóm mới nhất.
+- Phân biệt tọa độ đề cho và minh họa, kể cả khi plan khai nhầm nguồn.
+- Lặp lại đa giác minh họa trùng vị trí nhận bố cục riêng.
+- Vẽ đoạn AB thông thường dùng hai điểm đã có.
+- Frontend chọn hai điểm có cùng nhãn qua ID khác nhau và giữ hai ca
+  nối điểm 2D/3D với payload legacy.
+- Chọn, đo và xóa một hình xác định đi theo nhánh Python, fixture xác nhận
+  không gọi planner.
+- Constraint legacy có ID tình cờ bằng label vẫn chuyển đủ hai đầu mút
+  và giữ độ dài sau khi cập nhật thật.
+
+13–14. Lệnh và kết quả thực tế
+
+Các lệnh chạy từ repo, trừ hai lệnh Frontend ghi riêng. Trình chạy
+/tmp/visualmath00-offline.py là phụ lục A của 00_BASELINE.txt. Đã cho phép
+socketpair nội bộ phục vụ FastAPI TestClient. Audit hook chặn truy cập
+mạng. --original loại riêng test_upgrade_v2_baseline.py và giữ test cũ
+cùng toàn bộ test mới của Phase 01.
+
+- PYTHONPATH=backend timeout 30s .venv/bin/python /tmp/visualmath00-offline.py --original
+  160 test được khám phá, gồm 143 test có sẵn và 17 test Phase 01.
+  158 phương thức hoàn tất đạt, 0 failure, 0 error. Ba mục skipped gồm
+  hai subtest native trong một phương thức (thiếu PlaneGCS và py_slvs.slvs)
+  cùng một test live tiếng Việt tắt theo cấu hình ngoại tuyến.
+- PYTHONPATH=backend timeout 30s .venv/bin/python /tmp/visualmath00-offline.py
+  168 test được khám phá, 161 phương thức hoàn tất đạt, 0 error, 5 failure,
+  3 mục skipped. Ba regression trong Phase 00 chuyển sang đạt.
+  test_two_independent_triangles_with_label_abc,
+  test_new_figure_uses_its_own_explicit_coordinates,
+  test_point_update_keeps_saved_segment_length. Ca bổ sung về độ dài
+  yêu cầu thao tác cập nhật thành công và khoảng cách vẫn bằng 3.
+- Năm failure còn lại đều thuộc baseline Phase 00.
+  test_point_update_does_not_evaluate_independent_construction gọi helper
+  tương thích cũ trực tiếp. Bốn ca về tập nghiệm thực, họ nghiệm lượng giác,
+  nghiệm phức và suy số đo từ minh họa vẫn tái hiện ở lớp kiểm định lời giải.
+  Xem tên đầy đủ và fixture trong test_upgrade_v2_baseline.py.
+- Tại fontend, node --test tests/*.test.mjs. Hai tệp test đạt. Ca nối
+  điểm bao gồm hai kịch bản dữ liệu cũ 2D/3D và một ca ID trùng nhãn.
+- Tại fontend, npm run build -- --outDir /tmp/visualmath01-dist.
+  TypeScript và Vite build đạt. Cảnh báo chunk lớn của baseline vẫn xuất hiện.
+- PYTHONPATH=backend .venv/bin/python -m compileall -q backend.
+  Biên dịch module Python đạt.
+- PYTHONPATH=backend .venv/bin/python -m eval.model_benchmark --dry-run.
+  Máy benchmark đọc fixture thành công ở chín stage. Chưa chạy provider thật.
+- git diff --check. Đạt.
+
+Ca truy xuất giữ nguyên phần objects, constraints và registry khi tăng
+Canvas từ một lên 21 nhóm hình độc lập. Payload planner trong ca này
+chỉ chứa một đối tượng đích, một constraint, ba điểm, ba cạnh và một
+nhóm. Không dùng số token giả để báo cáo mức tiết kiệm.
+
+15–16. Giới hạn và rủi ro
+
+- Provenance xác nhận các tọa độ số và độ dài đơn giản đọc được trực
+  tiếp từ câu hỏi. Dữ kiện phức tạp vẫn có văn bản gốc và cần phân tích
+  nghiệp vụ sâu hơn. Kiểm định toàn bộ provenance của lời giải nằm ở
+  lớp kiểm định toán, bốn regression liên quan vẫn mở.
+- Legacy chỉ có nhãn và tọa độ có thể thiếu thông tin về mục đích chia
+  sẻ điểm. Adapter không suy ra được mọi quan hệ từng có. Trường hợp
+  nhiều hình phù hợp cần lựa chọn; không nên suy liên kết mới từ bố cục.
+- State còn trong RAM. Client dùng delta hiện có và gửi lựa chọn,
+  chưa có giao thức đồng bộ đa client hoặc kéo điểm trực tiếp.
+- Constraint/solver còn dùng thứ tự và schema số hiện có, gồm giới hạn
+  khi trộn chiều trong một hệ constraint. Đổi nhóm/ID và cổng revision
+  không thay đổi thuật toán sửa tọa độ và kiểm định toán.
+- Chưa đo provider thật, trình duyệt thật hoặc tải đồng thời. Regression
+  và TestClient sử dụng fixture để cô lập lượt gọi model.
+
+17. Rollback
+
+Hoàn tác tệp mới và phần thay đổi Phase 01 theo mục 05–06. Giữ mục
+Phase 00 trong CHANGELOG.txt. Dữ liệu in-memory vừa tạo có metadata
+bổ sung nhưng vẫn xuất tọa độ/nhãn cho renderer cũ. Replay bài và
+tạo lại state khi cần so sánh với runtime trước refactor. Không có
+migration cơ sở dữ liệu phải đảo ngược.
+
+18. Kết luận nghiệm thu
+
+Giai đoạn 01 hoàn tất thay đổi định danh, nhóm, phép phân giải và truy
+xuất context theo bằng chứng kiểm thử trên. Bộ test cũ cùng test mới
+Phase 01 đạt trừ các skip môi trường đã nêu. Năm regression baseline
+ngoài phạm vi được giữ mở. Giai đoạn 02 chưa được triển khai.

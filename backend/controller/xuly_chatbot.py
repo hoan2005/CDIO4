@@ -29,9 +29,16 @@ from orchestrator.llm_client import (
     FALLBACK_ATTEMPTS, PRIMARY_ATTEMPTS, LLMClient, LLMClientError, answer_attempt_budget,
     repair_attempt_budget,
 )
-from orchestrator.orchestrator import PlanValidationError, create_plan, is_multiple_choice
+from orchestrator.orchestrator import PlanValidationError, create_plan, is_multiple_choice, resolve_answer_context, resolve_plan_references
+from orchestrator.geometry_bindings import prepare_geometry, restore_geometry
+from orchestrator.problem_context import (
+    ContextError, ProblemContext, folded, named_triangle_references, plan_canvas_command, plan_recent_base_midpoint,
+    point_candidates, retrieve_context, scoped_context,
+)
+from geometry_validator.geometry_registry import NameManager, measure_canvas_object, new_id, new_point_collision, remap_geometry
 from orchestrator.response_strategy import ResponseMode
-from state.state_manager import StateManager
+from state.state_manager import CanvasRevisionError, StateManager
+from math_engine.geometry_problem_facts import triangle_area_from_givens
 from math_engine.answer_validation import (
     answer_claim_key, answer_validation_report, claim_matches_answer, validate_claims,
 )
@@ -661,16 +668,21 @@ def connect_canvas_points(
         raise ValueError("conversation_id không được để trống.")
     if not start_name or not end_name:
         raise ValueError("Tên hai điểm phải là chuỗi không rỗng.")
-    if start_name == end_name:
-        raise ValueError("Hãy chọn hai điểm khác nhau để vẽ đường thẳng.")
-
     state = state_manager.get_state(conversation_id)
-    points = _collect_state_points(state)
-    if start_name not in points or end_name not in points:
-        missing = [name for name in (start_name, end_name) if name not in points]
-        raise ValueError(f"Không tìm thấy điểm trên canvas: {', '.join(missing)}.")
-    start_coordinates = points[start_name]
-    end_coordinates = points[end_name]
+    registry = state["geometry_registry"]
+    endpoints = []
+    for ref in (start_point.strip(), end_point.strip()):
+        candidates = point_candidates(ref, registry)
+        if len(candidates) != 1:
+            raise ValueError(f"Hãy chọn đúng một điểm cho tham chiếu {ref}.")
+        endpoints.append(candidates[0])
+    if endpoints[0] == endpoints[1]:
+        raise ValueError("Hãy chọn hai điểm khác nhau để vẽ đường thẳng.")
+    start, end = (registry["points"][point_id] for point_id in endpoints)
+    start_name, end_name = start["label"], end["label"]
+    if start_name == end_name:
+        end_name = NameManager().allocate(set(registry["point_labels"]))
+    start_coordinates, end_coordinates = start["coordinates"], end["coordinates"]
     if len(start_coordinates) != len(end_coordinates):
         raise ValueError("Hai điểm phải cùng số chiều để nối thành đường thẳng.")
     if start_coordinates == end_coordinates:
@@ -691,6 +703,8 @@ def connect_canvas_points(
         },
         state,
     )
+    line["point_ids"] = dict(zip((start_name, end_name), endpoints))
+    line["group_ids"] = list(dict.fromkeys([*start["group_ids"], *end["group_ids"]]))
     state_manager.add_object(conversation_id, line, line.get("coordinate_control"))
     return line
 
@@ -746,7 +760,7 @@ def _constraint_replacement_key(constraint: dict) -> str:
     ).strip().lower()
     normalized["type"] = constraint_type
     normalized.pop("constraint_type", None)
-    for field in ("object_ids", "status", "method", "checked_revision"):
+    for field in ("object_ids", "status", "method", "checked_revision", "point_refs", "provenance"):
         normalized.pop(field, None)
 
     value_fields = {
@@ -1089,6 +1103,9 @@ def _validate_geometry_tasks(
             relevant_names.update(item["computed"])
             for constraint in item["constraints"]:
                 relevant_names.update(_constraint_point_names(constraint))
+        if any("_point_ids" in item["task"] for item in task_data):
+            for constraint in all_constraints:
+                relevant_names.update(_constraint_point_names(constraint))
         # Chỉ giữ các điểm có tọa độ; thiếu điểm sẽ được validator báo rõ.
         solver_coords = {n: list(all_coords[n]) for n in relevant_names if n in all_coords}
         solver_controls = {n: dict(all_controls.get(n, {})) for n in solver_coords}
@@ -1166,9 +1183,16 @@ def _validate_geometry_tasks(
         except (KeyError, TypeError, ValueError) as exc:
             return {"ok": False, "task_id": item["task"]["id"], "message": str(exc), "reports": reports}
     final_results = result.get("results") or []
+    display_by_constraint = {
+        json.dumps(constraint, sort_keys=True, default=str): item["task"].get("_solver_to_display", {})
+        for item in task_data for constraint in item["constraints"]
+    }
     reports[-1]["verified_constraints"] = [
-        _verified_constraint_label(check) for check in final_results
-        if check.get("status") == "verified" and check.get("method") == "python"
+        _verified_constraint_label({**check, "constraint": remap_geometry(
+            check["constraint"],
+            display_by_constraint.get(json.dumps(check["constraint"], sort_keys=True, default=str), {}),
+        )})
+        for check in final_results if check.get("status") == "verified" and check.get("method") == "python"
     ]
     if state_constraint_entries:
         state_validation = []
@@ -1236,7 +1260,7 @@ def _validate_geometry_tasks(
                     "method": matching.get("method"),
                 })
 
-    return {"ok": True, "reports": reports}
+    return {"ok": True, "reports": reports, "_final_coordinates": final_coords}
 
 
 def _persist_validation(conversation_id: str, ordered_tasks: List[dict],
@@ -1267,9 +1291,11 @@ def _persist_validation(conversation_id: str, ordered_tasks: List[dict],
             try:
                 state_manager.set_constraint(
                     conversation_id,
-                    f"{task_id}_c{index}",
+                    new_id("constraint") if "_point_ids" in task else f"{task_id}_c{index}",
                     {
                         **entry["constraint"],
+                        **({"point_refs": entry["point_refs"]} if entry.get("point_refs") else {}),
+                        **({"provenance": entry["provenance"]} if entry.get("provenance") else {}),
                         "object_ids": committed_ids[task_id],
                         "status": entry["status"],
                         "method": entry["method"],
@@ -1286,6 +1312,8 @@ def _persist_validation(conversation_id: str, ordered_tasks: List[dict],
                     entry["constraint_id"],
                     {
                         **entry["constraint"],
+                        **({"point_refs": entry["point_refs"]} if entry.get("point_refs") else {}),
+                        **({"provenance": entry["provenance"]} if entry.get("provenance") else {}),
                         "status": entry["status"],
                         "method": entry["method"],
                         "checked_revision": revision,
@@ -1353,10 +1381,48 @@ def _validate_answer_output(result: dict) -> dict:
     return result
 
 
+def _answer_prompt_payload(prompt):
+    try:
+        payload = json.loads(prompt.rsplit("\n", 1)[-1])
+    except json.JSONDecodeError:
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def _ground_geometry_checks(payload, checks):
+    """Use Canvas context only to identify points, never as verification evidence."""
+    if not isinstance(checks, list) or not any(
+        isinstance(obj, dict) and obj.get("kind") in _GEOMETRIC_OBJECTS
+        for obj in payload.get("objects", [])
+    ):
+        return checks
+    provenance = (payload.get("problem_context") or {}).get("data_provenance", {}).get("points", {})
+    trusted_labels = {
+        name for obj in payload["objects"] if isinstance(obj, dict)
+        for name, point_id in obj.get("point_ids", {}).items() if provenance.get(point_id) == "problem_given"
+    }
+    trusted = {name: point for name, point in payload.get("points", {}).items() if name in trusted_labels}
+    result = []
+    for check in checks:
+        data = check.get("input") if isinstance(check, dict) and check.get("type") == "geometry" else None
+        coordinates = data.get("coordinates") if isinstance(data, dict) else None
+        if isinstance(coordinates, dict) and coordinates and not all(
+            name in trusted and coords == trusted[name] for name, coords in coordinates.items()
+        ):
+            check = {**check, "input": {**data, "basis": "illustration"}}
+        result.append(check)
+    return result
+
+
 @answer_attempt_budget()
 def _generate_final_answer(prompt: str, needs_symbolic_compute: bool, *,
                            stage: str = "math", review: bool = False,
                            response_mode: ResponseMode = "auto") -> tuple[str, dict]:
+    payload = _answer_prompt_payload(prompt)
+    if geometry_answer := triangle_area_from_givens(
+        payload.get("question", ""), (payload.get("problem_context") or {}).get("givens", []),
+    ):
+        return geometry_answer, answer_validation_report("not_required")
     instructions = RESPONSE_STRATEGY_INSTRUCTIONS + ANSWER_VALIDATION_INSTRUCTIONS
     system_prompt = FINAL_ANSWER_SYSTEM_PROMPT
     groq_system_prompt = GROQ_FINAL_ANSWER_SYSTEM_PROMPT
@@ -1396,7 +1462,7 @@ def _generate_final_answer(prompt: str, needs_symbolic_compute: bool, *,
             break
 
         content = result.get("content")
-        requested_checks = result.get("checks")
+        requested_checks = _ground_geometry_checks(payload, result.get("checks"))
         checks = []
         content = _strip_answer_fence(content)
         checks = validate_claims(content, requested_checks)
@@ -1458,9 +1524,11 @@ def _generate_final_answer(prompt: str, needs_symbolic_compute: bool, *,
     return (_ANSWER_BUSY_MESSAGE if failure_status == "unavailable" else _ANSWER_RETRY_MESSAGE), report
 
 
-def _keep_draw_tasks(plan: Dict[str, Any]) -> Dict[str, Any]:
-    """Lấy các task thực thi trên canvas từ kế hoạch đầy đủ."""
-    kept = [t for t in plan["tasks"] if t.get("operation") in DRAW_OPERATIONS]
+def _keep_draw_tasks(plan: Dict[str, Any], existing_vertices=()) -> Dict[str, Any]:
+    """Lấy task Canvas và bỏ lệnh tạo lại một đỉnh đã được phân giải."""
+    kept = [t for t in plan["tasks"] if t.get("operation") in DRAW_OPERATIONS and not (
+        t.get("operation") == "draw_point" and (t.get("input") or {}).get("name") in existing_vertices
+    )]
     ids = {t["id"] for t in kept}
     tasks = []
     for t in kept:
@@ -1505,21 +1573,117 @@ _CANVAS_ANSWER_FIELDS = {
     "center_name", "center", "radius", "height", "right_angle", "angle_degrees",
     "drawing_mode", "sketch_measurements", "measurement_labels", "axis_labels", "x_label", "y_label",
     "expression", "other_expression", "x_range", "markers", "guides", "coefficients", "bars",
-    "style", "fill_color",
+    "style", "fill_color", "point_ids", "group_ids",
+}
+
+
+def _scoped_answer_points(state):
+    points = (state.get("geometry_registry") or {}).get("points", {})
+    givens = (state.get("problem_context") or {}).get("givens", [])
+    by_label = {}
+    repeats = set()
+    for point in points.values():
+        if point.get("provenance") != "problem_given":
+            continue
+        label = point["label"]
+        pattern = rf"(?<!\w){re.escape(label)}\s*\(([-+0-9.,; ]+)\)"
+        stated_positions = (
+            tuple(float(value) for value in re.split(r"\s*[,;]\s*", match[1]))
+            for given in givens for match in re.finditer(pattern, given)
+            if all(re.fullmatch(r"[+-]?\d+(?:\.\d+)?", value.strip())
+                   for value in re.split(r"[,;]", match[1]))
+        )
+        if tuple(point["coordinates"]) not in stated_positions:
+            continue
+        if label in by_label:
+            repeats.add(label)
+        by_label[label] = point["coordinates"]
+    return {label: coords for label, coords in by_label.items() if label not in repeats}
+
+
+_GEOMETRIC_OBJECTS = {
+    "point", "line", "segment", "polygon", "angle", "equal_segments", "plane", "circle",
+    "ellipse", "hyperbola", "cube", "pyramid", "prism", "sphere", "cylinder", "cone",
+}
+_GEOMETRY_REFERENCES = {
+    "id", "kind", "label", "dimension", "vertices", "vertex_names", "vertex_order",
+    "point_names", "base_order", "apex_name", "extent", "edges", "faces", "center_name",
+    "drawing_mode", "point_ids", "group_ids",
 }
 
 
 def _canvas_answer_objects(state: dict) -> list[dict]:
-    return [
-        {
-            **{key: value for key, value in obj.items() if key in _CANVAS_ANSWER_FIELDS},
-            **({"points": obj["points"]} if "points" in obj and obj.get("kind") in {
-                "line", "segment", "angle", "equal_segments", "polygon",
-            } else {}),
-        }
-        for obj in (state.get("canvas_objects") or {}).values()
-        if isinstance(obj, dict)
-    ]
+    objects = []
+    givens = [folded(text) for text in (state.get("problem_context") or {}).get("givens", [])]
+    for obj in (state.get("canvas_objects") or {}).values():
+        if not isinstance(obj, dict):
+            continue
+        geometric = obj.get("kind") in _GEOMETRIC_OBJECTS
+        fields = _GEOMETRY_REFERENCES if geometric else _CANVAS_ANSWER_FIELDS
+        entry = {key: value for key, value in obj.items() if key in fields}
+        if geometric:
+            if isinstance(entry.get("vertices"), dict):
+                entry["vertices"] = list(entry["vertices"])
+            points = obj.get("points")
+            if isinstance(points, list) and all(isinstance(name, str) for name in points):
+                entry["points"] = points
+            annotations = {}
+            if obj.get("right_angle") is True:
+                annotations["right_angle"] = True
+            labels = [
+                {key: label[key] for key in ("kind", "points", "text") if key in label}
+                for label in obj.get("measurement_labels", []) if isinstance(label, dict)
+                and isinstance(label.get("text"), str) and label["text"].strip()
+                and any(re.search(rf"(?<!\w){re.escape(folded(label['text'].strip()))}(?!\w)", given)
+                        for given in givens)
+            ]
+            if labels:
+                annotations["measurement_labels"] = labels
+            if annotations:
+                entry["canvas_annotations"] = annotations
+        objects.append(entry)
+    return objects
+
+
+def _answer_prompt_context(question, state, plan):
+    objects = _canvas_answer_objects(state)
+    geometry = any(obj.get("kind") in _GEOMETRIC_OBJECTS for obj in objects)
+    context = state.get("problem_context") or {}
+    math_context = _math_context(plan)
+    questions = _answer_questions(plan)
+    notes = [value for value in plan.get("notes", []) if isinstance(value, str)]
+    if geometry:
+        sources = [folded(value) for value in [question, *context.get("givens", [])]]
+
+        def from_given(value):
+            cleaned = re.sub(r"\s+", "", folded(value)).strip(".,;")
+            return bool(cleaned and any(cleaned in re.sub(r"\s+", "", source) for source in sources))
+
+        def safe_statement(value):
+            # Preserve symbolic guidance such as a > 0, but require a source for invented magnitudes.
+            return from_given(value) or not re.search(r"(?<![A-Za-z])\d+", value) or bool(
+                re.fullmatch(r"\s*[A-Za-z]\s*[<>]\s*0\s*", value)
+            )
+
+        math_context = [{
+            key: [value for value in values if isinstance(value, str)
+                  and (from_given(value) if key == "givens" else safe_statement(value))]
+            for key, values in item.items() if isinstance(values, list)
+        } for item in math_context]
+        questions = [value for value in questions if safe_statement(value)]
+        notes = [value for value in notes if from_given(value)]
+    return {
+        "summary": "" if geometry else state.get("summary", ""),
+        "recent_turns": [] if geometry else state.get("recent_turns", []),
+        "points": _scoped_answer_points(state),
+        "objects": objects,
+        "notes": notes,
+        "math_context": math_context,
+        "answer_questions": questions,
+        "problem_context": context,
+        "constraints": [constraint for constraint in (state.get("constraints") or {}).values()
+                        if constraint.get("provenance") == "problem_given"],
+    }
 
 
 def _answer_math_only(question: str, conversation_id: str, state: Dict[str, Any],
@@ -1538,15 +1702,10 @@ def _answer_math_only(question: str, conversation_id: str, state: Dict[str, Any]
     prompt = build_final_answer_user_prompt(
         mode="math_only",
         question=question,
-        summary=state.get("summary", ""),
-        recent_turns=state.get("recent_turns", []),
-        points=_collect_state_points(state),
-        objects=_canvas_answer_objects(state),
-        math_context=_math_context(plan),
-        answer_questions=_answer_questions(plan),
         response_mode=response_mode,
         needs_symbolic_compute=plan.get("needs_symbolic_compute", False),
         reference_solution=local[0] if local else None,
+        **_answer_prompt_context(question, state, plan),
     )
     try:
         answer, report = _generate_final_answer(
@@ -1583,6 +1742,8 @@ def _explain_after_drawing(
     if local and response_mode == "auto":
         return local
     state = state_manager.get_state(conversation_id)
+    if context := state.get("problem_context"):
+        state = scoped_context(state, ProblemContext(**context))
 
     operations = []
     for task, result in zip(ordered_tasks, exec_result.get("results", [])):
@@ -1601,17 +1762,11 @@ def _explain_after_drawing(
     prompt = build_final_answer_user_prompt(
         mode="after_drawing",
         question=question,
-        summary=state.get("summary", ""),
-        recent_turns=state.get("recent_turns", []),
-        points=_collect_state_points(state),
         operations=operations,
-        objects=_canvas_answer_objects(state),
-        notes=[n for n in plan.get("notes", []) if isinstance(n, str)],
-        math_context=_math_context(plan),
-        answer_questions=_answer_questions(plan),
         response_mode=response_mode,
         needs_symbolic_compute=plan.get("needs_symbolic_compute", False),
         reference_solution=local[0] if local else None,
+        **_answer_prompt_context(question, state, plan),
     )
     try:
         content, report = _generate_final_answer(
@@ -1633,27 +1788,124 @@ def _explain_after_drawing(
         )
 
 
+def _check_distinct_point_positions(before, after):
+    collision = new_point_collision(before, after)
+    if collision:
+        first, second = collision
+        raise ContextError(f"Hai điểm {first} và {second} trùng tọa độ. Hãy chọn tọa độ khác cho một điểm.")
+
+
+def _run_object_intents(tasks, question, conversation_id, context):
+    canvas = _empty_canvas()
+    contents = []
+    selection = None
+    try:
+        with state_manager.canvas_transaction(conversation_id, context["canvas_revision"]) as commit:
+            for task in tasks:
+                data = task["input"]
+                key = task["object_id"]
+                state = state_manager.get_state(conversation_id)
+                obj = state["canvas_objects"].get(key)
+                point = state["geometry_registry"]["points"].get(key)
+                label = (obj or point or {}).get("label", key)
+                operation = task["operation"]
+                if operation == "rename_object":
+                    name = data.get("label", data.get("new_label"))
+                    canvas["update"].extend(state_manager.rename_geometry(conversation_id, key, name))
+                    _check_distinct_point_positions(
+                        state["geometry_registry"]["points"],
+                        state_manager.get_state(conversation_id)["geometry_registry"]["points"],
+                    )
+                    contents.append(f"Đã đổi ký hiệu {label} thành {name}.")
+                elif operation == "select_object":
+                    selection = state_manager.select_objects(conversation_id, [key])
+                    contents.append(f"Đã chọn {label}.")
+                elif operation == "measure_object":
+                    metric = data.get("metric")
+                    quantities = {"area": "Diện tích", "perimeter": "Chu vi", "length": "Độ dài"}
+                    if not obj or metric not in quantities:
+                        raise ValueError("Hãy chọn hình và đại lượng cần đo.")
+                    value = measure_canvas_object(obj, metric)
+                    quantity = quantities[metric]
+                    unit = "đơn vị tọa độ²" if metric == "area" else "đơn vị tọa độ"
+                    contents.append(f"{quantity} đo trên Canvas của {label} là {value:.8g} {unit}.")
+                else:
+                    contents.append(f"Đối tượng {label} có ID {key}.")
+            snapshot = state_manager.get_state(conversation_id)
+            registry = snapshot["geometry_registry"]
+            targets = list(dict.fromkeys([
+                *context["target_object_ids"],
+                *(task["object_id"] for task in tasks if task["object_id"] in registry["objects"]),
+            ]))
+            context["target_object_ids"] = targets
+            context["target_group_ids"] = list(dict.fromkeys(
+                group for key in targets for group in registry["objects"][key]["group_ids"]
+            ))
+            if selection is not None:
+                context["selected_object_ids"] = selection
+            context["canvas_revision"] = snapshot["canvas_revision"]
+            context = scoped_context(snapshot, ProblemContext(**context))["problem_context"]
+            state_manager.set_problem_context(conversation_id, context)
+            commit()
+    except (ValueError, KeyError) as exc:
+        return _new_response(conversation_id, str(exc), success=False)
+    content = "\n".join(contents)
+    state_manager.add_turn(conversation_id, question, content)
+    response = _new_response(conversation_id, content, canvas=canvas)
+    if selection is not None:
+        response["selected_object_ids"] = selection
+    return response
+
+
 # ======================================================
 # HÀM CHÍNH
 # ======================================================
 
 def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSATION_ID, *,
-                  response_mode: ResponseMode = "auto"):
+                  response_mode: ResponseMode = "auto", selected_object_ids: list[str] | None = None):
     conversation_id = conversation_id or DEFAULT_CONVERSATION_ID
 
     # 1. State hiện tại
     state = state_manager.get_state(conversation_id)
-    print("..............",state["canvas_objects"])
+    if selected_object_ids is not None:
+        state["selected_object_ids"] = [key for key in selected_object_ids if key in state["canvas_objects"]]
+    try:
+        context = retrieve_context(current_question, state)
+    except ContextError as exc:
+        return _new_response(conversation_id, str(exc))
+    state["_turn_context"] = context
+    scope = scoped_context(state, context)
+
+    if state["canvas_objects"] and re.fullmatch(
+        r"(?:hay )?(?:xoa|bo|huy bo) (?:het|tat ca|toan bo)(?: (?:hinh|hinh ve|doi tuong|tren canvas|hinh tren canvas))?[.! ]*",
+        folded(current_question).strip(),
+    ):
+        return clear_canvas(conversation_id)
 
     if not state.get("canvas_objects") and _is_canvas_delete_request(current_question):
         answer = "Canvas hiện đang trống, không có đối tượng nào để xóa."
         state_manager.add_turn(conversation_id, current_question, answer)
         return _new_response(conversation_id, answer)
 
+    if geometry_answer := triangle_area_from_givens(current_question, context.givens, require_given_phrase=True):
+        state_manager.set_problem_context(conversation_id, scope["problem_context"])
+        state_manager.add_turn(conversation_id, current_question, geometry_answer)
+        return _new_response(
+            conversation_id, geometry_answer, answer_validation=answer_validation_report("not_required"),
+        )
+
     # 2. Orchestrator chia plan
     try:
-        plan = create_plan(current_question, state, llm_client)
-        print("plan-----------",plan)
+        plan = (
+            plan_canvas_command(current_question, state)
+            or plan_recent_base_midpoint(current_question, state)
+            or create_plan(current_question, state, llm_client)
+        )
+        plan = resolve_plan_references(plan, current_question, state)
+        if not plan.get("ambiguous"):
+            resolve_answer_context(plan, current_question, state, context)
+    except ContextError as exc:
+        return _new_response(conversation_id, str(exc))
     except LLMClientError as exc:
         if exc.rate_limited:
             raise HTTPException(429, "Các model AI đang chạm hạn mức. Hãy thử lại sau.") from exc
@@ -1670,6 +1922,14 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
     tasks = plan.get("tasks", [])
+    text = folded(current_question)
+    if re.match(r"\s*(?:hay )?tinh\b", text) and not re.search(
+        r"\b(?:do (?:tren|tu) (?:hinh|canvas)|tu toa do (?:tren|cua) (?:hinh|canvas))\b", text,
+    ):
+        for task in tasks:
+            if task.get("operation") == "measure_object":
+                task.update(operation="answer", input={"question": current_question})
+                plan["needs_symbolic_compute"] = True
     if not tasks:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -1685,9 +1945,16 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
 
     state_manager.set_tasks(conversation_id, tasks)
 
+    direct = {"rename_object", "select_object", "measure_object", "reference_object"}
+    if any(task["operation"] in direct for task in tasks):
+        if not all(task["operation"] in direct for task in tasks):
+            return _new_response(conversation_id, "Hãy gửi riêng thao tác chọn, đổi tên, tham chiếu hoặc đo hình.")
+        return _run_object_intents(tasks, current_question, conversation_id, scope["problem_context"])
+
     # 2c. Không có task vẽ: xử lý lời giải trực tiếp.
     if not any(t.get("operation") in DRAW_OPERATIONS for t in tasks):
-        return _answer_math_only(current_question, conversation_id, state, plan, response_mode)
+        state_manager.set_problem_context(conversation_id, scope["problem_context"])
+        return _answer_math_only(current_question, conversation_id, scope, plan, response_mode)
 
     multiple_choice = is_multiple_choice(current_question)
 
@@ -1695,12 +1962,19 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
         answer_tasks = [task for task in tasks if task["operation"] == "answer"]
         state_manager.set_tasks(conversation_id, answer_tasks)
         return _answer_math_only(
-            current_question, conversation_id, state_manager.get_state(conversation_id),
+            current_question, conversation_id,
+            scoped_context(state_manager.get_state(conversation_id), context),
             {**plan, "tasks": answer_tasks}, response_mode,
         )
 
     # Có task vẽ: chỉ thực thi task vẽ, phần giải thích do LLM cuối đảm nhận.
-    draw_plan = _keep_draw_tasks(plan)
+    try:
+        registry = state["geometry_registry"]
+        preferred = set(scope["geometry_registry"]["points"])
+        existing_vertices = named_triangle_references(current_question, registry, preferred)
+    except ContextError as exc:
+        return _new_response(conversation_id, str(exc))
+    draw_plan = _keep_draw_tasks(plan, existing_vertices)
 
     # 3. Kiểm tra plan + sắp xếp task (dùng lại logic của ExecutionController)
     try:
@@ -1717,7 +1991,12 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
 
     # 4. Kiểm tra ràng buộc cho TẤT CẢ task trước khi vẽ bất cứ thứ gì
     try:
-        validation = _validate_geometry_tasks(ordered_tasks, state, conversation_id)
+        solver_view, point_by_alias = prepare_geometry(ordered_tasks, state, scope["canvas_objects"])
+        validation = _validate_geometry_tasks(ordered_tasks, solver_view, conversation_id)
+        if validation["ok"]:
+            restore_geometry(ordered_tasks, point_by_alias, state, solver_view, validation["_final_coordinates"])
+    except ContextError as exc:
+        return _new_response(conversation_id, str(exc))
     except Exception:
         if not multiple_choice:
             raise
@@ -1754,31 +2033,43 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
                 merged_control[_normalize_point_name(name)] = control
     state["coordinate_control"] = merged_control
 
-    # 6. Thực thi plan: vẽ + cập nhật State
-    if multiple_choice:
-        try:
-            with state_manager.canvas_transaction(conversation_id) as commit:
-                exec_result = execution_controller.run(draw_plan, state)
-                if exec_result["success"]:
-                    commit()
-        except Exception:
-            logger.exception("Lỗi dựng hình của bài trắc nghiệm")
-            return answer_without_drawing()
-        if not exec_result["success"]:
-            logger.info("Bỏ qua hình của bài trắc nghiệm: %s", exec_result.get("errors"))
-            return answer_without_drawing()
-    else:
-        exec_result = execution_controller.run(draw_plan, state)
-    logger.info("Execution result: %s", exec_result)
-
-    # 7. Lưu constraint đã kiểm tra, ghi lịch sử hội thoại
+    # Commit only against the Canvas revision used to resolve and validate IDs.
     try:
-        _persist_validation(conversation_id, ordered_tasks, exec_result.get("results", []))
-    except Exception:  # noqa: BLE001
-        logger.exception("Không lưu được thông tin validation vào State")
+        with state_manager.canvas_transaction(conversation_id, context.canvas_revision) as commit:
+            before_points = state["geometry_registry"]["points"]
+            exec_result = execution_controller.run(draw_plan, state)
+            if exec_result["success"] or not multiple_choice:
+                _check_distinct_point_positions(before_points, state["geometry_registry"]["points"])
+                _persist_validation(conversation_id, ordered_tasks, exec_result.get("results", []))
+                commit()
+    except CanvasRevisionError as exc:
+        return _new_response(conversation_id, str(exc), success=False)
+    except ContextError as exc:
+        if multiple_choice:
+            return answer_without_drawing()
+        return _new_response(conversation_id, str(exc), success=False)
+    except Exception:
+        if not multiple_choice:
+            raise
+        logger.exception("Lỗi dựng hình của bài trắc nghiệm")
+        return answer_without_drawing()
+    if multiple_choice and not exec_result["success"]:
+        return answer_without_drawing()
 
     answer_report = None
     if exec_result.get("success"):
+        snapshot = state_manager.get_state(conversation_id)
+        objects = snapshot["canvas_objects"]
+        added = [obj["id"] for obj in exec_result["canvas"]["add"]]
+        context.target_object_ids = [
+            key for key in dict.fromkeys([*context.target_object_ids, *added]) if key in objects
+        ]
+        registry = snapshot["geometry_registry"]
+        context.target_group_ids = list(dict.fromkeys(
+            group for key in context.target_object_ids for group in registry["objects"][key]["group_ids"]
+        ))
+        context.canvas_revision = snapshot["canvas_revision"]
+        state_manager.set_problem_context(conversation_id, scoped_context(snapshot, context)["problem_context"])
         content, answer_report = _explain_after_drawing(
             current_question, conversation_id, ordered_tasks,
             exec_result, plan, validation["reports"], response_mode,
@@ -1789,7 +2080,6 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
         content = "Có lỗi khi thực thi: " + "; ".join(errs)
 
     state_manager.add_turn(conversation_id, current_question, content)
-    print(exec_result.get("canvas") or _empty_canvas())
     return _new_response(
         conversation_id,
         content,

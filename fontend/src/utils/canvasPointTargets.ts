@@ -2,7 +2,12 @@ import type { CanvasObjectWithMeta } from '@/types'
 
 export interface CanvasPointTarget {
   name: string
+  id?: string
   position: number[]
+}
+
+export function pointReference(target: CanvasPointTarget): string {
+  return target.id ?? target.name
 }
 
 export function getCanvasPointTargets(
@@ -10,7 +15,7 @@ export function getCanvasPointTargets(
   dimension: '2d' | '3d',
 ): CanvasPointTarget[] {
   const targets = new Map<string, CanvasPointTarget>()
-  const add = (name: unknown, position: unknown) => {
+  const add = (name: unknown, position: unknown, ids?: Record<string, string>) => {
     if (
       typeof name !== 'string'
       || !name.trim()
@@ -22,19 +27,22 @@ export function getCanvasPointTargets(
     }
 
     const pointName = name.trim().replace(/^point_/, '')
-    if (!targets.has(pointName)) {
-      targets.set(pointName, { name: pointName, position })
+    const id = ids?.[name] ?? ids?.[pointName]
+    const key = id ?? pointName
+    if (!targets.has(key)) {
+      targets.set(key, { name: pointName, position, ...(id && { id }) })
     }
   }
 
   for (const item of objects) {
     if (!item.visible || item.object.dimension !== dimension) continue
     const object = item.object as unknown as Record<string, unknown>
+    const addPoint = (name: unknown, position: unknown) => add(name, position, item.object.point_ids)
 
     if (object.kind === 'point') {
-      add(object.label, object.position)
+      addPoint(object.label, object.position)
     }
-    if (object.center_name) add(object.center_name, object.center)
+    if (object.center_name) addPoint(object.center_name, object.center)
 
     if (
       object.kind === 'line'
@@ -43,7 +51,7 @@ export function getCanvasPointTargets(
     ) {
       const pointNames = object.point_names as unknown[]
       const linePoints = object.points as unknown[]
-      pointNames.forEach((name, index) => add(name, linePoints[index]))
+      pointNames.forEach((name, index) => addPoint(name, linePoints[index]))
     }
 
     if (
@@ -54,7 +62,7 @@ export function getCanvasPointTargets(
       && typeof object.coordinates === 'object'
     ) {
       const coordinates = object.coordinates as Record<string, unknown>
-      object.vertices.forEach(name => add(name, coordinates[String(name)]))
+      object.vertices.forEach(name => addPoint(name, coordinates[String(name)]))
     }
 
     if (
@@ -67,7 +75,7 @@ export function getCanvasPointTargets(
       const order = Array.isArray(object.vertex_order)
         ? object.vertex_order
         : Object.keys(vertices)
-      order.forEach(name => add(name, vertices[String(name)]))
+      order.forEach(name => addPoint(name, vertices[String(name)]))
     }
 
     if (
@@ -77,9 +85,27 @@ export function getCanvasPointTargets(
       && ['angle', 'equal_segments'].includes(String(object.kind))
     ) {
       const coordinates = object.coordinates as Record<string, unknown>
-      Object.entries(coordinates).forEach(([name, position]) => add(name, position))
+      Object.entries(coordinates).forEach(([name, position]) => addPoint(name, position))
     }
   }
 
   return [...targets.values()]
+}
+
+
+export function canvasPointMarkerKey(name: string, position: number[], id?: string): string {
+  return id ?? JSON.stringify([name.trim().replace(/^point_/, ''), position])
+}
+
+export function getCanvasPointMarkerOwners(objects: CanvasObjectWithMeta[]): Map<string, string> {
+  const owners = new Map<string, string>()
+  for (const item of objects) {
+    const kind = item.object.kind
+    if (kind !== 'point' && kind !== 'polygon') continue
+    for (const point of getCanvasPointTargets([item], '2d')) {
+      const key = canvasPointMarkerKey(point.name, point.position, point.id)
+      if (kind === 'point' || !owners.has(key)) owners.set(key, item.id)
+    }
+  }
+  return owners
 }

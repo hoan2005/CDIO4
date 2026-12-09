@@ -20,6 +20,8 @@ from .planning_skills import (
     validate_skill_selection,
 )
 from .prompt import build_orchestrator_user_prompt
+from .problem_context import ContextError, retrieve_context, scoped_context, point_candidates
+from geometry_validator.geometry_registry import NameManager, build_registry
 from .square_pyramid_volume import plan_square_pyramid_volume
 
 
@@ -50,6 +52,10 @@ ALLOWED_OPERATIONS = {
     "draw_plane",
     "update_object",
     "remove_object",
+    "rename_object",
+    "select_object",
+    "measure_object",
+    "reference_object",
     "clarify"
 }
 
@@ -57,7 +63,8 @@ ALLOWED_DIMENSIONS = {"2d", "3d", None}
 ALLOWED_PROBLEM_TYPES = {
     "geometry", "algebra", "calculus", "probability", "statistics", "other", "ambiguous"
 }
-CANVAS_OPERATIONS = ALLOWED_OPERATIONS - {"answer", "clarify"}
+OBJECT_INTENTS = {"update_object", "remove_object", "rename_object", "select_object", "measure_object", "reference_object"}
+CANVAS_OPERATIONS = ALLOWED_OPERATIONS - {"answer", "clarify", "select_object", "measure_object", "reference_object"}
 ANSWER_REQUEST_PATTERN = re.compile(
     r"\b(?:tính|giải|giải thích|chứng minh|tìm|xác định|rút gọn|tính toán|"
     r"nêu (?:công thức|quan hệ|định nghĩa)|"
@@ -164,9 +171,15 @@ def resolve_plan_references(
     updated = deepcopy(plan)
     unresolved = []
     for task in updated.get("tasks", []):
-        if task.get("operation") not in {"update_object", "remove_object"}:
+        if task.get("operation") not in OBJECT_INTENTS:
             continue
         task_input = task.setdefault("input", {})
+        if task["operation"] == "update_object" and "label" in task_input:
+            fields = set(task_input) - {"object_id", "target_id", "target_ref", "label"}
+            if fields:
+                unresolved.append((task_input.get("object_id"), []))
+                continue
+            task["operation"] = "rename_object"
         reference = (
             task.get("object_id")
             or task_input.get("object_id")
@@ -175,6 +188,42 @@ def resolve_plan_references(
             or updated.get("target_ref")
         )
         resolved, candidates = _resolve_object_reference(reference, user_message, state)
+        context = state.get("_turn_context")
+        registry = state.get("geometry_registry") or build_registry(state.get("canvas_objects") or {})
+        if not resolved and isinstance(reference, str) and task["operation"] in {"rename_object", "remove_object", "reference_object", "update_object"}:
+            point_ids = point_candidates(reference.removeprefix("điểm "), registry)
+            if len(point_ids) == 1:
+                resolved = point_ids[0]
+            elif point_ids:
+                candidates = point_ids
+        if context:
+            targets = context.target_object_ids
+            if candidates:
+                matches = [key for key in targets if key in candidates]
+                if not matches and task["operation"] in {"rename_object", "remove_object", "reference_object", "update_object"}:
+                    scoped_points = {
+                        point_id for key in targets
+                        for point_id in registry["objects"].get(key, {}).get("point_ids", {}).values()
+                    }
+                    matches = [key for key in candidates if key in scoped_points]
+                if len(matches) == 1:
+                    resolved = matches[0]
+            if not reference and not resolved and len(targets) == 1:
+                resolved = targets[0]
+            if task["operation"] in {"measure_object", "select_object", "reference_object"} and resolved and targets and (
+                resolved not in targets and not any(
+                    resolved in registry["objects"].get(key, {}).get("point_ids", {}).values() for key in targets
+                )
+            ):
+                resolved = None
+        if resolved and task["operation"] == "update_object" and resolved not in registry["objects"]:
+            point = registry["points"].get(resolved)
+            coords = task_input.get("position")
+            if point and coords is not None and not (set(task_input) - {"object_id", "target_id", "target_ref", "position", "coordinate_control"}):
+                owners = [key for key in point["object_ids"] if not context or key in context.target_object_ids]
+                owners = owners or point["object_ids"]
+                resolved = next(iter(owners), None)
+                task_input["coordinates"] = {point["label"]: task_input.pop("position")}
         if resolved:
             task["object_id"] = resolved
             task_input["object_id"] = resolved
@@ -200,6 +249,25 @@ def resolve_plan_references(
             "input": {},
         }]
     return updated
+
+
+def resolve_answer_context(plan, question, state, context):
+    if not plan.get("needs_object_reference") or any(
+        task.get("operation") != "answer" for task in plan.get("tasks", [])
+    ):
+        return
+    reference = plan.get("target_ref")
+    if not reference:
+        if not context.target_object_ids:
+            raise ContextError("Hãy chọn hình cần dùng để trả lời.")
+        return
+    resolved, _ = _resolve_object_reference(reference, question, state)
+    if resolved not in context.target_object_ids:
+        if resolved is None and len(context.target_object_ids) == 1:
+            _, candidates = _resolve_object_reference(reference, question, state)
+            if context.target_object_ids[0] in candidates:
+                return
+        raise ContextError("Tham chiếu của lời giải chưa khớp hình đã chọn. Hãy chỉ rõ hình cần dùng.")
 
 
 def ensure_answer_task(plan: Dict[str, Any], user_message: str) -> Dict[str, Any]:
@@ -686,7 +754,8 @@ def _add_right_angle_markers(tasks):
 
 def validate_plan(plan: Dict[str, Any], *, user_message: str = "",
                   point_names: set[str] | None = None,
-                  canvas_objects: Dict[str, Any] | None = None) -> Dict[str, Any]:
+                  canvas_objects: Dict[str, Any] | None = None,
+                  occupied_point_names: set[str] | None = None) -> Dict[str, Any]:
     """
     Validate and normalize the LLM plan before it reaches the execution controller.
     This validates the plan structure, not the mathematical correctness of constraints.
@@ -707,7 +776,8 @@ def validate_plan(plan: Dict[str, Any], *, user_message: str = "",
         raise PlanValidationError("Plan phải có danh sách tasks không rỗng.")
 
     normalized_tasks: List[Dict[str, Any]] = []
-    occupied_names = set(point_names or ())
+    occupied_names = set(occupied_point_names if occupied_point_names is not None else point_names or ())
+    name_manager = NameManager()
     seen_ids = set()
 
     for index, task in enumerate(tasks, start=1):
@@ -752,11 +822,23 @@ def validate_plan(plan: Dict[str, Any], *, user_message: str = "",
             occupied_names.update(task_input["vertices"])
 
         if operation == "draw_point":
-            name = task_input.get("name")
-            if not isinstance(name, str) or not name.strip():
-                raise PlanValidationError(f"{task_id}: thiếu tên của điểm cần vẽ.")
+            task_input = dict(task_input)
             if "coordinates" in task_input and not isinstance(task_input["coordinates"], dict):
                 raise PlanValidationError(f"{task_id}: tọa độ phải là object theo tên điểm.")
+            name = task_input.get("name")
+            if not isinstance(name, str) or not name.strip():
+                candidates = list(task_input.get("coordinates") or {})
+                if len(candidates) == 1:
+                    name = candidates[0]
+                elif "position" in task_input:
+                    name = name_manager.allocate(occupied_names)
+                    task_input["coordinates"] = {name: task_input.pop("position")}
+                else:
+                    raise PlanValidationError(f"{task_id}: thiếu ký hiệu hoặc tọa độ để cấp tên điểm.")
+                task_input["name"] = name
+            occupied_names.add(name)
+        if task.get("object_id") and operation in OBJECT_INTENTS:
+            task_input = {**task_input, "object_id": task["object_id"]}
 
         if operation == "answer" and "math_context" in task_input:
             context = task_input["math_context"]
@@ -846,28 +928,47 @@ class Orchestrator:
             raise ValueError("user_message không được để trống.")
 
         state = state or {}
-        if face_plan := plan_triangle_fill(user_message, state):
+        if "_turn_context" not in state:
+            try:
+                state = {**state, "_turn_context": retrieve_context(user_message, state)}
+            except ContextError as exc:
+                return {"ambiguous": True, "tasks": [{"operation": "clarify"}], "notes": [str(exc)]}
+        scope = scoped_context(state, state["_turn_context"])
+        if face_plan := plan_triangle_fill(user_message, scope):
             normalized = validate_plan(face_plan)
             normalized["_canvas_confirmation"] = face_plan["_canvas_confirmation"]
             return normalized
-        state_points = set((state.get("geometry_model") or {}).get("points") or {})
+        registry = state.get("geometry_registry") or build_registry(state.get("canvas_objects") or {})
+        occupied_point_names = set(registry["point_labels"])
+        state_points = {point["label"] for point in scope["geometry_registry"]["points"].values()}
         sample_fields = {"function": {"points", "segments"}, "area_between": {"bands"}}
         canvas_objects = {
             object_id: {
                 key: value for key, value in obj.items()
                 if key not in sample_fields.get(obj.get("kind"), ())
             } if isinstance(obj, dict) else obj
-            for object_id, obj in (state.get("canvas_objects") or {}).items()
+            for object_id, obj in scope["canvas_objects"].items()
         }
         prompt = build_orchestrator_user_prompt(
             user_message=user_message.strip(),
-            summary=state.get("summary", ""),
-            recent_turns=state.get("recent_turns", []),
+            summary=scope["summary"],
+            recent_turns=scope["recent_turns"],
             canvas_objects=canvas_objects,
-            geometry_model=state.get("geometry_model", {}),
+            geometry_model=scope["geometry_registry"],
+            problem_context=scope["problem_context"],
+            constraints=scope["constraints"],
         )
 
-        if volume_plan := plan_square_pyramid_volume(user_message, state, state_points):
+        volume_scope = scope
+        active = state.get("problem_context") or {}
+        if active.get("question") == user_message:
+            volume_scope = {
+                "canvas_objects": {
+                    key: obj for key, obj in (state.get("canvas_objects") or {}).items()
+                    if key in active.get("target_object_ids", ())
+                },
+            }
+        if volume_plan := plan_square_pyramid_volume(user_message, volume_scope, occupied_point_names if volume_scope is not scope else state_points):
             normalized = validate_plan(volume_plan, point_names=state_points)
             normalized["_local_answer"] = volume_plan["_local_answer"]
             return normalized
@@ -918,6 +1019,7 @@ class Orchestrator:
                 user_message=user_message,
                 point_names=state_points,
                 canvas_objects=canvas_objects,
+                occupied_point_names=occupied_point_names,
             )
             if CALCULATION_SKILLS.intersection(selected) and normalized["needs_symbolic_compute"]:
                 for task in normalized["tasks"]:

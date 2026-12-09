@@ -30,7 +30,7 @@ def object_points(obj: Mapping[str, Any]) -> dict[str, list[float]]:
     if isinstance(center_name, str) and isinstance(center, (list, tuple)):
         points.setdefault(center_name, list(center))
 
-    for field in ("vertices",):
+    for field in ("vertices", "reference_points"):
         vertices = obj.get(field)
         if isinstance(vertices, Mapping):
             for name, position in vertices.items():
@@ -38,6 +38,10 @@ def object_points(obj: Mapping[str, Any]) -> dict[str, list[float]]:
                     points[name] = list(position)
 
     point_names = obj.get("point_names")
+    if isinstance(obj.get("vertices"), list) and isinstance(obj.get("vertex_names"), list):
+        for name, position in zip(obj["vertex_names"], obj["vertices"]):
+            if isinstance(name, str) and isinstance(position, (list, tuple)):
+                points[name] = list(position)
     line_points = obj.get("points")
     if (
         isinstance(point_names, (list, tuple))
@@ -101,7 +105,7 @@ def apply_point_coordinates(obj: dict[str, Any], coordinates: Mapping[str, list[
             obj["position"] = list(coordinates[name])
             changed = True
 
-    for field in ("coordinates", "vertices"):
+    for field in ("coordinates", "vertices", "reference_points"):
         values = obj.get(field)
         if isinstance(values, dict):
             for name, point in coordinates.items():

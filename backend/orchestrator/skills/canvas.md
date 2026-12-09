@@ -13,3 +13,11 @@
   Màu tô chỉ áp dụng cho mặt tam giác. Giữ màu, nét và tọa độ của hình khối.
 - Tra cứu `canvas_objects` và `geometry_model` cho câu nối tiếp. Giữ
   quy ước đặt tên điểm và các phụ thuộc đã có.
+
+## Định danh theo phạm vi
+
+- Dùng ID từ problem_context và geometry_model. Nhãn được phép lặp giữa
+  các hình độc lập. Không gộp hình hoặc dùng lại điểm theo vị trí.
+- Khi đổi tên dùng rename_object với object_id và label. Khi chọn, đo,
+  hoặc xác nhận tham chiếu dùng select_object, measure_object,
+  reference_object. Nếu có nhiều kết quả hợp lệ, yêu cầu chọn hình.

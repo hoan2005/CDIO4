@@ -254,7 +254,11 @@ export interface MeasurementLabel {
   text: string
 }
 
-export type CanvasObject = { measurement_labels?: MeasurementLabel[] } & (
+export type CanvasObject = {
+  measurement_labels?: MeasurementLabel[]
+  point_ids?: Record<string, string>
+  group_ids?: string[]
+} & (
   | FunctionObject
   | AreaBetweenObject
   | HistogramObject
@@ -357,12 +361,14 @@ export interface ChatRequest {
   conversation_id: string
   message: string
   response_mode?: ResponseMode
+  selected_object_ids?: string[]
 }
 
 export interface ChatResponse {
   conversation_id: string
   message: Message
   canvas: CanvasDelta
+  selected_object_ids?: string[]
 }
 
 

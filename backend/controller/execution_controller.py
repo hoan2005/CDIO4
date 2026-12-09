@@ -6,7 +6,8 @@ from math_engine.draw import draw_3D,draw_2D_3D,draw_2D
 from math_engine.draw.function_graph import draw_area_between
 from math_engine.draw.Common import merge_measurement_labels
 from geometry_validator.construction_solver import ConstructionSolver
-from geometry_validator.geometry_model import object_points, recompute_dependents
+from geometry_validator.geometry_model import object_points
+from geometry_validator.geometry_registry import build_registry, propagate_coordinates
 from task_domains import EXECUTION_DOMAINS, MATH_DOMAINS, normalize_domain
 
 
@@ -236,6 +237,7 @@ class ExecutionController:
             metadata_fields = {
                 "object_id", "target_id", "target_ref",
                 "coordinate_control", "constraints", "constructions",
+                "point_ids", "construction_refs", "reference_points", "group_ids",
             }
             patch = {
                 key: deepcopy(value)
@@ -324,11 +326,11 @@ class ExecutionController:
             }
             objects = deepcopy(state.get("canvas_objects") or {})
             objects[target_id] = updated
-            dependent_updates, _ = recompute_dependents(
-                objects,
-                changed_points,
-                ConstructionSolver(),
-            ) if changed_points else ({}, {})
+            registry = state.get("geometry_registry") or build_registry(state["canvas_objects"])
+            coordinates = dict(task.get("_coordinate_updates") or {})
+            bindings = task.get("_point_ids") or registry["objects"][target_id]["point_ids"]
+            coordinates.update({bindings[name]: point for name, point in changed_points.items() if name in bindings})
+            dependent_updates = propagate_coordinates(objects, registry, coordinates, ConstructionSolver())
             updated = dependent_updates.pop(target_id, updated)
             all_updates = [updated, *dependent_updates.values()]
 
@@ -414,10 +416,10 @@ class ExecutionController:
         if operation == "remove_object":
             target_id = execution_result["target_id"]
 
-            if target_id not in (state.get("canvas_objects") or {}):
-                raise ValueError(
-                    f"Không tìm thấy đối tượng: {target_id}"
-                )
+            if target_id not in (state.get("canvas_objects") or {}) and target_id not in (
+                state.get("geometry_registry") or {}
+            ).get("points", {}):
+                raise ValueError(f"Không tìm thấy đối tượng: {target_id}")
 
             # Hợp đồng API giả định:
             # remove_object(state, object_id) -> object đã xóa
@@ -441,7 +443,7 @@ class ExecutionController:
                 "status": "success",
                 "operation": operation,
                 "result": removed,
-                "removed_ids": canvas_changes["remove"][-len(target_ids):],
+                "removed_ids": [key for key in target_ids if key in canvas_changes["remove"]],
             }
 
         result = execution_result["result"]
@@ -466,8 +468,25 @@ class ExecutionController:
 
             task_input = task.get("input") or {}
             constructions = task.get("_construction_specs") or task_input.get("constructions")
-            if isinstance(constructions, dict) and constructions:
+            is_target = operation != "update_object" or obj.get("id") == task.get("object_id", task_input.get("object_id"))
+            if is_target and isinstance(constructions, dict) and constructions:
                 obj["constructions"] = deepcopy(constructions)
+            if is_target and "_point_ids" in task and operation != "update_object":
+                obj["id"] = task["_object_id"]
+                obj["point_ids"] = deepcopy(task["_point_ids"])
+                obj["group_ids"] = task["_group_ids"]
+                positions = object_points(obj)
+                if references := {
+                    name: point for name, point in task_input.get("coordinates", {}).items()
+                    if name in obj["point_ids"] and name not in positions
+                }:
+                    obj["reference_points"] = references
+                if "base_edge" in task_input:
+                    obj["base_edge"] = deepcopy(task_input["base_edge"])
+                if task_input.get("name") and operation == "draw_circle":
+                    obj["label"] = task_input["name"]
+            if is_target and task.get("_construction_refs"):
+                obj["construction_refs"] = deepcopy(task["_construction_refs"])
             dependencies = {
                 name
                 for spec in (constructions or {}).values()
@@ -475,7 +494,7 @@ class ExecutionController:
                 for name in spec.get("depends_on", [])
                 if isinstance(name, str)
             } if isinstance(constructions, dict) else set()
-            if dependencies:
+            if is_target and dependencies:
                 obj["dependencies"] = sorted(dependencies)
 
             object_id = obj.get("id")

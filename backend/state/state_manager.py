@@ -7,6 +7,14 @@ from threading import RLock
 from typing import Any, Dict, List, Optional
 
 from geometry_validator.geometry_model import build_geometry_model, object_points
+from geometry_validator.geometry_registry import (
+    NameManager, build_registry, constraint_refs, dependency_closure, referenced_ids,
+    related_objects, remap_geometry,
+)
+
+
+class CanvasRevisionError(ValueError):
+    pass
 
 
 class StateManager:
@@ -39,11 +47,15 @@ class StateManager:
                 "constructions": {},
                 "dependents": {},
             },
+            "geometry_registry": build_registry({}),
+            "selected_object_ids": [],
+            "problem_context": None,
             "coordinate_control": {},
             "constraints": {},
             "tasks": [],
             "focus_id": None,
             "revision": 0,
+            "canvas_revision": 0,
         }
 
     def get_state(self, conversation_id: str) -> dict:
@@ -60,13 +72,19 @@ class StateManager:
                     self.create_initial_state(conversation_id)
                 )
 
-            return deepcopy(self._states[conversation_id])
+            state = self._states[conversation_id]
+            if "geometry_registry" not in state:
+                self._refresh_registry(state)
+            return deepcopy(state)
 
     @contextmanager
-    def canvas_transaction(self, conversation_id: str):
+    def canvas_transaction(self, conversation_id: str, expected_revision: int | None = None):
         """Discard a group of canvas changes unless the caller commits it."""
         with self._lock:
-            original = deepcopy(self._get_internal_state(conversation_id))
+            current = self._get_internal_state(conversation_id)
+            if expected_revision is not None and current.get("canvas_revision", 0) != expected_revision:
+                raise CanvasRevisionError("Canvas đã đổi trong lúc xử lý. Hãy gửi lại yêu cầu với hình hiện tại.")
+            original = deepcopy(current)
             committed = False
 
             def commit():
@@ -90,6 +108,10 @@ class StateManager:
 
     def _increase_revision(self, state: dict) -> None:
         state["revision"] += 1
+
+    def _canvas_changed(self, state: dict) -> None:
+        state["canvas_revision"] = state.get("canvas_revision", 0) + 1
+        self._increase_revision(state)
 
     # ==================================================
     # 2. QUẢN LÝ CANVAS OBJECTS
@@ -155,8 +177,8 @@ class StateManager:
             state["canvas_objects"][object_id] = stored
             if stored.get("kind") not in {"angle", "equal_segments"}:
                 state["focus_id"] = object_id
-            state["geometry_model"] = build_geometry_model(state["canvas_objects"])
-            self._increase_revision(state)
+            self._refresh_registry(state)
+            self._canvas_changed(state)
 
     def update_object(
         self,
@@ -196,8 +218,8 @@ class StateManager:
                 state["coordinate_control"].update(deepcopy(controls))
 
             state["focus_id"] = object_id
-            state["geometry_model"] = build_geometry_model(state["canvas_objects"])
-            self._increase_revision(state)
+            self._refresh_registry(state)
+            self._canvas_changed(state)
             self._invalidate_constraints(state, {object_id})
 
     def get_dependent_object_ids(self, conversation_id: str, object_id: str) -> list[str]:
@@ -205,35 +227,99 @@ class StateManager:
         state = self.get_state(conversation_id)
         objects = state.get("canvas_objects") or {}
         target = objects.get(object_id)
-        if not isinstance(target, dict):
+        registry = state["geometry_registry"]
+        if not isinstance(target, dict) and object_id not in registry["points"]:
             raise KeyError(f"Không tìm thấy object '{object_id}'")
 
-        model = build_geometry_model(objects)
-        removed_ids: set[str] = {object_id}
-        known_points = {
-            name for name in object_points(target)
-            if set(model["points"].get(name, {}).get("object_ids", [])) <= removed_ids
-        }
-        changed = True
-        while changed:
-            changed = False
-            for point_name, spec in model["constructions"].items():
-                dependencies = spec.get("depends_on", [])
-                if point_name in known_points or not isinstance(dependencies, (list, tuple)):
-                    continue
-                if not known_points.intersection(dependencies):
-                    continue
-                owners = set(model["points"].get(point_name, {}).get("object_ids", []))
-                if owners and not owners.issubset(removed_ids):
-                    for owner_id in owners:
-                        if owner_id not in removed_ids:
-                            removed_ids.add(owner_id)
-                            changed = True
-                if owners and owners.issubset(removed_ids):
-                    known_points.add(point_name)
-                    changed = True
-        removed_ids.discard(object_id)
-        return list(removed_ids)
+        refs = registry["objects"].get(object_id, {}).get("point_ids", {})
+        roots = {object_id}
+        roots.update(
+            point_id for point_id in refs.values()
+            if registry["points"].get(point_id, {}).get("object_ids") == [object_id]
+        )
+        removed = related_objects(registry, dependency_closure(registry["dependents"], roots))
+        return [key for key in objects if key in removed and key != object_id]
+
+    @staticmethod
+    def _refresh_registry(state):
+        objects = state["canvas_objects"]
+        state["geometry_model"] = build_geometry_model(objects)
+        state["geometry_registry"] = build_registry(objects, state.get("geometry_registry"))
+        for constraint in state.get("constraints", {}).values():
+            if "point_refs" not in constraint:
+                StateManager._bind_constraint(state["geometry_registry"], constraint)
+        state["selected_object_ids"] = [
+            object_id for object_id in state.get("selected_object_ids", []) if object_id in objects
+        ]
+
+    def set_problem_context(self, conversation_id, context):
+        with self._lock:
+            state = self._get_internal_state(conversation_id)
+            state["problem_context"] = deepcopy(context)
+
+    def select_objects(self, conversation_id, object_ids):
+        with self._lock:
+            state = self._get_internal_state(conversation_id)
+            if any(key not in state["canvas_objects"] for key in object_ids):
+                raise ValueError("Đối tượng được chọn không còn trên Canvas.")
+            state["selected_object_ids"] = list(dict.fromkeys(object_ids))
+            return list(state["selected_object_ids"])
+
+    def rename_geometry(self, conversation_id, object_id, label):
+        """Rename a point and its display projections in one state operation."""
+        with self._lock:
+            state = self._get_internal_state(conversation_id)
+            registry = state.get("geometry_registry") or build_registry(state["canvas_objects"])
+            index = registry["objects"].get(object_id)
+            point = registry["points"].get(object_id)
+            if index is None and point is None:
+                raise ValueError("Đối tượng cần đổi tên không còn trên Canvas.")
+            manager = NameManager()
+            label = manager.clean(label)
+            if point is None:
+                obj = state["canvas_objects"][object_id]
+                occupied = {
+                    other["label"] for key, other in registry["objects"].items()
+                    if key != object_id and set(index["group_ids"]).intersection(other["group_ids"])
+                }
+                obj["label"] = manager.require_available(label, occupied)
+                changes = [obj]
+            else:
+                # A shared point must have a valid label in every group that uses it.
+                group_ids = set(point["group_ids"])
+                occupied = {
+                    candidate["label"] for key, candidate in registry["points"].items()
+                    if key != object_id and group_ids.intersection(candidate["group_ids"])
+                }
+                manager.require_available(label, occupied)
+                changes = []
+                for key, obj_index in registry["objects"].items():
+                    aliases = {name: label for name, ref in obj_index["point_ids"].items() if ref == object_id}
+                    if not aliases:
+                        continue
+                    obj = state["canvas_objects"][key]
+                    renamed = remap_geometry(obj, aliases)
+                    renamed["point_ids"] = {aliases.get(name, name): ref for name, ref in obj_index["point_ids"].items()}
+                    # Pin migrated dependencies before their display keys change.
+                    specs = {
+                        ref: deepcopy(spec) for ref, spec in registry["constructions"].items()
+                        if registry["construction_objects"][ref] == key
+                    }
+                    if specs:
+                        renamed["construction_refs"] = specs
+                    if obj.get("kind") == "point" and obj.get("label") in aliases:
+                        renamed["label"] = label
+                    elif isinstance(obj.get("vertices"), list) and obj.get("label") == "".join(obj["vertices"]):
+                        renamed["label"] = "".join(renamed["vertices"])
+                    state["canvas_objects"][key] = renamed
+                    changes.append(renamed)
+                for key, constraint in state["constraints"].items():
+                    if object_id not in referenced_ids(constraint.get("point_refs", {}), registry["points"]):
+                        continue
+                    state["constraints"][key] = remap_geometry(constraint, {point["label"]: label})
+            self._refresh_registry(state)
+            self._canvas_changed(state)
+            return deepcopy(changes)
 
     def remove_object(
         self,
@@ -298,8 +384,8 @@ class StateManager:
                     None,
                 )
 
-            state["geometry_model"] = build_geometry_model(state["canvas_objects"])
-            self._increase_revision(state)
+            self._refresh_registry(state)
+            self._canvas_changed(state)
 
             return deepcopy(removed)
 
@@ -316,13 +402,16 @@ class StateManager:
                 "constructions": {},
                 "dependents": {},
             }
+            state["geometry_registry"] = build_registry({})
+            state["selected_object_ids"] = []
+            state["problem_context"] = None
             state["coordinate_control"] = {}
             state["constraints"] = {}
             state["tasks"] = []
             state["focus_id"] = None
 
             if removed_ids:
-                self._increase_revision(state)
+                self._canvas_changed(state)
 
             return removed_ids
 
@@ -417,9 +506,24 @@ class StateManager:
             item.setdefault("method", None)
             item.setdefault("checked_revision", None)
 
+            self._bind_constraint(state["geometry_registry"], item)
             state["constraints"][constraint_id] = item
 
-            self._increase_revision(state)
+            self._canvas_changed(state)
+
+    @staticmethod
+    def _bind_constraint(registry, item):
+        if "point_refs" in item:
+            return
+        bindings = {label: ids[0] for label, ids in registry["point_labels"].items() if len(ids) == 1}
+        owned = {}
+        for key in item.get("object_ids", []):
+            for label, point_id in registry["objects"].get(key, {}).get("point_ids", {}).items():
+                owned.setdefault(label, set()).add(point_id)
+        bindings.update({label: next(iter(ids)) for label, ids in owned.items() if len(ids) == 1})
+        refs = constraint_refs(item, bindings)
+        if refs:
+            item["point_refs"] = refs
 
     def update_constraint(
         self,
@@ -439,7 +543,7 @@ class StateManager:
                 deepcopy(updates)
             )
 
-            self._increase_revision(state)
+            self._canvas_changed(state)
 
     def _invalidate_constraints(
         self,
@@ -533,6 +637,7 @@ class StateManager:
             state = self._get_internal_state(conversation_id)
 
             state["recent_turns"].append({
+                "problem_id": (state.get("problem_context") or {}).get("problem_id"),
                 "user": user_message,
                 "assistant": assistant_message,
             })

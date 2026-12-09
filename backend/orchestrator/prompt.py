@@ -3207,6 +3207,8 @@ def build_orchestrator_user_prompt(
     recent_turns=None,
     canvas_objects=None,
     geometry_model=None,
+    problem_context=None,
+    constraints=None,
 ) -> str:
     """Build the user message passed to the LLM."""
     payload = {
@@ -3215,6 +3217,8 @@ def build_orchestrator_user_prompt(
         "recent_turns": recent_turns or [],
         "canvas_objects": canvas_objects or {},
         "geometry_model": geometry_model or {},
+        "problem_context": problem_context or {},
+        "constraints": constraints or {},
     }
 
     # Handle the case where the user requests to delete all objects

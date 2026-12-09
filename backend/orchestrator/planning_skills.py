@@ -86,7 +86,29 @@ và dữ liệu hội thoại, rồi chỉ trả một JSON theo mẫu sau:
 - Dùng clarify, ambiguous=true và câu hỏi cụ thể trong notes khi dữ kiện
   thiết yếu còn thiếu hoặc nhiều cách hiểu làm thay đổi kết quả. Với yêu cầu
   vẽ hình mẫu, có thể tự chọn bố cục và kích thước minh họa, ghi rõ lựa chọn.
-- Nếu dựng hình, tái sử dụng các điểm có liên quan trong geometry_model.
+- geometry_model.points được đánh theo ID. label là ký hiệu hiển thị theo nhóm.
+  Chỉ tham chiếu hình đã có trong problem_context hoặc canvas_objects. Không lấy
+  đối tượng từ bài khác chỉ vì trùng tên, tọa độ hoặc vị trí trên canvas.
+- Với hình độc lập, khai báo các đỉnh và tọa độ hoặc phép dựng mới. Nếu đề giữ
+  nhãn ABC cho hai tam giác, tạo hai task hình độc lập. Với điểm tự đặt tên,
+  dùng A, B, C hoặc hậu tố số như C1, D2. Tránh tên tạm như C_new. Nếu chủ đích dùng chung
+  một điểm đã có, cung cấp input.point_refs như {"A":"<ID của A>"}.
+  Ví dụ, “vẽ tam giác ABD sử dụng hai điểm A và B đã có” giữ nguyên ID
+  và ký hiệu A, B rồi tạo hình ABD riêng. Không sinh A1 hoặc B1.
+  Với “vẽ thêm tam giác DPH” khi trên Canvas chỉ có H trong ba đỉnh,
+  tham chiếu H theo ID và tạo hai đỉnh còn thiếu.
+  Khi vẽ thêm một hình bên phải, bên trái hoặc bên cạnh hình cũ, hãy chừa
+  khoảng cách và dùng các đỉnh mới. Chỉ dùng lại đỉnh hoặc đặt đỉnh trùng
+  vị trí khi dùng cùng một ID. Hai điểm có ký hiệu khác nhau phải có tọa độ
+  khác nhau. Các điểm mới được dùng lại giữa các task qua
+  depends_on và ký hiệu.
+- Khi nối đoạn, đo hoặc sửa hình đã tồn tại, dùng ID đã được cung cấp.
+  Có thể đề xuất reference_object, select_object, rename_object (input.label)
+  hoặc measure_object (input.metric là area, perimeter hoặc length). Dùng
+  target_ref nếu chỉ biết ký hiệu. Chỉ dùng input.group_ids để gắn một đối
+  tượng vào các nhóm ID đã có và thực sự liên quan. Với hình có cạnh đáy
+  được đề xác định, ghi input.base_edge gồm hai đầu mút.
+- Nếu dựng hình, chỉ tái sử dụng các điểm có liên quan đã được xác định.
   input.coordinates là map tên điểm sang 2 hoặc 3 số, nhất quán số chiều.
   Giữ tọa độ người dùng cho, khai báo input.coordinate_control theo dạng
   {"point_A":{"source":"user","fixed":false,"editable":true}}. Tọa độ ứng viên

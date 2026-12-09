@@ -204,6 +204,7 @@ export const useAppStore = create<AppState>(
         // GỌI BACKEND
         // ====================================================
 
+        const selectedId = get().selectedObject.id
         const response = await chatService.send({
 
           conversation_id:
@@ -211,6 +212,7 @@ export const useAppStore = create<AppState>(
 
           message: text,
           response_mode: responseMode,
+          selected_object_ids: selectedId ? [selectedId] : [],
 
         }, attachments, progress => {
           set(state => ({
@@ -226,8 +228,10 @@ export const useAppStore = create<AppState>(
         // ====================================================
 
         set({
-          conversationId:
-            response.conversation_id,
+          conversationId: response.conversation_id,
+          ...(response.selected_object_ids && {
+            selectedObject: { id: response.selected_object_ids[0] ?? null, x: null, y: null },
+          }),
         })
 
 
@@ -506,6 +510,10 @@ export const useAppStore = create<AppState>(
     ) => {
 
       set(state => ({
+
+        selectedObject: state.selectedObject.id && ids.includes(state.selectedObject.id)
+          ? { id: null, x: null, y: null }
+          : state.selectedObject,
 
         canvasObjects:
           state.canvasObjects.filter(

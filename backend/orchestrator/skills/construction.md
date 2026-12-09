@@ -16,3 +16,11 @@
 - Ví dụ constraint `{"type":"midpoint","point":"M","segment":["A","B"]}`,
   `{"type":"parallel_lines","line_1":["A","B"],"line_2":["C","D"]}` và
   `{"type":"equal_length","segment_1":["A","B"],"segment_2":["C","D"]}`.
+
+## Dựng từ hình đã có
+
+- Tham chiếu ID của điểm hoặc hình đã được truy xuất. Dùng input.point_refs
+  cho các điểm dùng chung giữa các nhóm. Ghi task.depends_on cho điểm tạo
+  trong chính kế hoạch. Các tọa độ minh họa thuộc dữ liệu Canvas.
+- Khi dựng trung điểm cạnh đáy, dùng base_edge đã xác định hoặc hai đầu
+  mút người dùng chỉ định. Nếu còn nhiều cạnh có thể dùng, hỏi cạnh nào.

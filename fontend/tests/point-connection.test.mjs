@@ -11,6 +11,7 @@ function canvasHarness(dimension) {
   const handler = dimension === '2D' ? 'handlePointTargetClick' : 'handlePointClick'
   const end = dimension === '2D' ? '  const handleMouseUp' : '  const view ='
   const body = source.slice(source.indexOf(`  const ${handler} =`), source.indexOf(end))
+  const pointTargets = readFileSync(new URL('../src/utils/canvasPointTargets.ts', import.meta.url), 'utf8')
   const connections = []
   const state = {
     selectedStartPoint: null,
@@ -21,13 +22,17 @@ function canvasHarness(dimension) {
     onConnectPoints(a, b) { connections.push([a, b]) },
   }
   const context = vm.createContext(state)
-  const js = ts.transpile(body + `\nglobalThis.click = ${handler}`, { target: ts.ScriptTarget.ES2020 })
+  const js = ts.transpile(pointTargets.replace(/^import[^\n]*\n/m, '').replaceAll('export ', '') + body + `\nglobalThis.click = ${handler}`, {
+    target: ts.ScriptTarget.ES2020,
+  })
   vm.runInContext(js, context)
   return {
     state, connections, source,
-    click(name) {
+    targets: context.getCanvasPointTargets,
+    markerOwners: context.getCanvasPointMarkerOwners,
+    click(name, id) {
       const event = { cancelBubble: false, stopPropagation() { this.cancelBubble = true } }
-      context.click(event, { name, position: [0, 0] })
+      context.click(event, { name, id, position: [0, 0] })
       if (!event.cancelBubble) state.selectedStartPoint = null
     },
   }
@@ -49,3 +54,32 @@ for (const dimension of ['2D', '3D']) {
     assert.equal(canvas.state.lastPointPress.current, null)
   })
 }
+
+test('Canvas keeps points with the same label and different IDs selectable', () => {
+  const canvas = canvasHarness('2D')
+  const objects = ['pt_left', 'pt_right'].map((id, index) => ({
+    visible: true,
+    object: { kind: 'point', dimension: '2d', label: 'A', position: [index, 0], point_ids: { A: id } },
+  }))
+  assert.deepEqual(Array.from(canvas.targets(objects, '2d'), point => point.id), ['pt_left', 'pt_right'])
+  canvas.click('A', 'pt_left')
+  canvas.click('A', 'pt_left')
+  canvas.click('A', 'pt_right')
+  assert.deepEqual(canvas.connections, [['pt_left', 'pt_right']])
+})
+
+
+test('2D renders four markers for two triangles sharing A and B and a standalone D', () => {
+  const canvas = canvasHarness('2D')
+  const objects = [
+    { id: 'abc', visible: true, object: { kind: 'polygon', dimension: '2d', vertices: ['A', 'B', 'C'],
+      coordinates: { A: [0, 0], B: [4, 0], C: [2, 3] }, point_ids: { A: 'a', B: 'b', C: 'c' } } },
+    { id: 'abd', visible: true, object: { kind: 'polygon', dimension: '2d', vertices: ['A', 'B', 'D'],
+      coordinates: { A: [0, 0], B: [4, 0], D: [2, -3] }, point_ids: { A: 'a', B: 'b', D: 'd' } } },
+    { id: 'd', visible: true, object: { kind: 'point', dimension: '2d', label: 'D', position: [2, -3],
+      point_ids: { D: 'd' } } },
+  ]
+  assert.deepEqual(Object.fromEntries(canvas.markerOwners(objects)), { a: 'abc', b: 'abc', c: 'abc', d: 'd' })
+  objects[0].visible = false
+  assert.deepEqual(Object.fromEntries(canvas.markerOwners(objects)), { a: 'abd', b: 'abd', d: 'd' })
+})

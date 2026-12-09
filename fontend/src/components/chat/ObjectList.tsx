@@ -29,6 +29,13 @@ export default function ObjectList() {
     )
 
 
+  const selectedObjectId = useAppStore(state => state.selectedObject.id)
+  const setSelectedObject = useAppStore(state => state.setSelectedObject)
+  const labelCounts = new Map<string, number>()
+  for (const { object } of canvasObjects) {
+    if (object.label) labelCounts.set(object.label, (labelCounts.get(object.label) ?? 0) + 1)
+  }
+
   return (
 
     <div
@@ -97,7 +104,7 @@ export default function ObjectList() {
 
         ) : (
 
-          canvasObjects.map(item => (
+          canvasObjects.map((item, index) => (
 
             <div
               key={item.id}
@@ -136,8 +143,18 @@ export default function ObjectList() {
                 }}
               >
 
-                <div
+                <button
+                  type="button"
+                  aria-pressed={selectedObjectId === item.id}
+                  onClick={() => setSelectedObject({
+                    id: selectedObjectId === item.id ? null : item.id,
+                    x: null,
+                    y: null,
+                  })}
                   style={{
+                    background: selectedObjectId === item.id ? '#dbeafe' : 'transparent',
+                    textAlign: 'left',
+                    maxWidth: '100%',
                     fontWeight: 500,
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
@@ -145,7 +162,8 @@ export default function ObjectList() {
                   }}
                 >
                   {item.object.label}
-                </div>
+                  {item.object.label && (labelCounts.get(item.object.label) ?? 0) > 1 && ` · Hình ${index + 1}`}
+                </button>
 
 
                 <div

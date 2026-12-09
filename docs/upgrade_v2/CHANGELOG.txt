@@ -1,0 +1,123 @@
+VISUALMATH V2 | LỊCH SỬ NÂNG CẤP
+UTF-8
+
+09/12/2026 | Giai đoạn 00 · Khảo sát baseline và kiến trúc
+
+- Mục tiêu. Đóng mốc kiến trúc và kiểm thử tại 3a93ecd0, tái hiện tám lỗi
+  về định danh hình, constraint, tính lại nhánh và kiểm định lời giải.
+- Hiện trạng và nguyên nhân. Điểm theo nhãn dùng chung trong hội thoại,
+  có nhiều dạng patch tọa độ, construction chưa giới hạn nhánh cập nhật
+  và check chưa ràng buộc đầy đủ lời giải với dữ kiện/tập kết quả.
+- Phương án. Ghi nhận luồng đang chạy và dùng fixture để kiểm thử không
+  phụ thuộc provider. Tạo 00_BASELINE.txt, SYSTEM_ARCHITECTURE.txt,
+  KNOWN_LIMITATIONS.txt và mục lịch sử này. Tạo
+  backend/test/test_upgrade_v2_baseline.py với GeometryBaselineTests và
+  VerificationBaselineTests, mỗi lớp bốn regression. Danh sách phương
+  thức, câu lệnh và bằng chứng ở 00_BASELINE.txt.
+- Nghiệp vụ và luồng giữ nguyên. Ví dụ x²=1 có thể trả verified nếu
+  lời giải chỉ ghi x=1 nhưng payload khai cả hai nghiệm và review chấp nhận.
+  Giai đoạn 00 ghi nhận lỗi bằng test đang thất bại. API, schema, frontend,
+  backend runtime, prompt và các tệp kỹ năng ứng dụng giữ nguyên. Repo
+  chưa có AGENTS.md hoặc SKILL.md để cập nhật.
+- Kết quả. Suite cũ chạy 143 test với 0 failure/error và 3 mục skip.
+  Thêm regression chạy 151 test với 8 failure, 0 error và 3 mục skip.
+  Frontend đạt 2 tệp test và build. Đã đo CPU cục bộ bằng fixture.
+  Chưa đo token/độ trễ live và chưa chạy được solver native.
+- Rollback. Hoàn tác các tệp được tạo của Phase 00. Nếu tiếp tục dùng
+  lịch sử này thì ghi thêm mục mô tả rollback. Không có đổi dữ liệu runtime.
+- Nghiệm thu. Hoàn thành khảo sát, các lỗi giữ mở và giai đoạn 01 chưa triển khai.
+
+09/12/2026 | Giai đoạn 01 · Định danh hình học và ngữ cảnh bài toán
+
+- Mục tiêu. Tách danh tính khỏi ký hiệu và thu hẹp dữ liệu Canvas đưa
+  vào planner và lời giải.
+- Thay đổi. Registry đánh khóa điểm, hình, cạnh và nhóm bằng ID. Điểm
+  và cạnh dùng chung có thể thuộc nhiều nhóm. Alias solver chỉ dùng
+  trong phép chiếu cục bộ. Adapter giữ định danh Canvas đã lưu.
+- Resolver hỗ trợ tạo/tham chiếu/sửa/xóa/đổi tên/chọn/đo; ProblemContext
+  lưu tập ID đích, dữ kiện và nguồn gốc. ChatRequest nhận lựa chọn
+  tùy chọn, Canvas nối điểm theo ID, có fallback cho client cũ.
+- Ví dụ. Hai tam giác cùng nhãn ABC có thể giữ AB=4 và AB=6 ở hai
+  nhóm. Câu hỏi diện tích mơ hồ yêu cầu chọn hình trước khi tiếp tục.
+- Kiểm thử. 17 regression backend Phase 01 đạt. Bộ cũ cùng test mới
+  chạy 160 test với 0 failure/error và 3 mục skip. Bộ đầy đủ chạy
+  168 test, còn 5 failure từ Phase 00. Frontend test và build đạt.
+- Chi tiết lệnh, symbol, tác động, giới hạn, rollback và nghiệm thu
+  xem 01_OBJECT_CONTEXT.txt. Không cập nhật nội dung báo cáo Phase 00.
+
+09/12/2026 | Bổ sung ký hiệu số và tùy chọn trục Canvas 2D
+
+- NameManager.drawing_point_label chuẩn hóa ký hiệu tạm của điểm mới
+  như C_new thành C1. Nếu D1 đã có, D_new nhận D2. prepare_geometry
+  áp dụng cùng ánh xạ cho đối tượng, phụ thuộc và ràng buộc trước khi vẽ.
+  Planner và prompt lời giải dùng ký hiệu hình đã dựng.
+- CanvasPanel và Canvas2D thêm nút Trục tọa độ. Nút bật/tắt ảnh hưởng
+  trục X/Y, gốc, vạch số đo và đường chiếu cực trị. Lưới và các hình
+  vẫn hiển thị. Trạng thái 2D độc lập với nút Hệ trục trong chế độ 3D.
+- Thêm regression cho ca D, C_new, D_new thành D, C1, D2 trên cả
+  Canvas và nhãn kiểm định. Bộ backend cũ cùng test mới chạy 161 test
+  với 0 failure/error và 3 mục skip. Hai tệp test Frontend và build đạt.
+
+09/12/2026 | Tách đỉnh của đa giác mới khỏi hình tham chiếu
+
+- prepare_geometry phân biệt ký hiệu của hình tham chiếu trong câu
+  “ở bên phải tam giác ABC” với tên đỉnh người dùng đặt cho hình mới.
+  Đề xuất point_refs của model chỉ được dùng để chia sẻ đỉnh khi lời
+  yêu cầu nêu rõ việc chia sẻ. Với đa giác mới, đề xuất không có căn
+  cứ chỉ cung cấp tọa độ khởi tạo cho đỉnh mới.
+- _place_polygon tịnh tiến đa giác minh họa để chừa khoảng cách với
+  hình cũ, kể cả khi chỉ có một đỉnh trùng vị trí. Tịnh tiến giữ độ dài
+  cạnh. restore_geometry kiểm tra lại vị trí sau solver trước khi commit.
+  Tọa độ người dùng cho và yêu cầu đặt trùng vị trí có ngoại lệ riêng.
+- Bổ sung regression tam giác đều cạnh 5 ở bên phải ABC, gồm ca model
+  lặp tọa độ C và ca model đề xuất tái sử dụng ID của C. Hai ca đều đạt
+  sau sửa. Ca dùng chung cạnh có chủ đích vẫn đạt. Bộ backend cũ cùng
+  test nâng cấp hiện có chạy 162 test, 0 failure/error và 3 mục skip.
+
+09/12/2026 | Tam giác dùng lại các điểm đã có
+
+- requested_existing_points đọc tên điểm được yêu cầu dùng lại trong
+  câu như “sử dụng hai điểm A và B đã có”. prepare_geometry phân giải
+  ID trong Canvas, kể cả khi plan đề xuất A1/B1, và giữ nhóm tam giác
+  mới tách khỏi nhóm tam giác cũ.
+- Canvas2D dùng một chủ sở hữu ký hiệu cho mỗi ID điểm. Nếu một điểm
+  vừa là đỉnh đa giác vừa có đối tượng điểm hiển thị, ký hiệu của đối
+  tượng điểm được ưu tiên. Khi ẩn hình chứa ký hiệu, hình còn hiển
+  thị nhận lại ký hiệu chung.
+- Hai regression backend xác nhận chỉ có A, B, C, D, giữ tọa độ và
+  ID của A, B, đồng thời xóa ABD riêng được. Kiểm thử Frontend kiểm
+  tra bốn ký hiệu và đổi chủ sở hữu khi ẩn ABC. Test và build đạt.
+
+09/12/2026 | Tọa độ riêng cho các điểm khác ký hiệu
+
+- Registry kiểm tra va chạm của những điểm vừa tạo, đổi ký hiệu hoặc
+  cập nhật. Kiểm tra trong cùng số chiều, theo ID và ký hiệu chuẩn hóa,
+  với dung sai 1e-6. Hai đối tượng cùng tham chiếu một ID vẫn chia sẻ điểm.
+- Điểm tự do chọn tọa độ trống khi bố cục đề xuất trùng. Hình minh họa
+  có thể dịch chuyển hoặc phản chiếu nếu còn giữ điểm neo và quan hệ
+  hình học. Khi tọa độ được yêu cầu hoặc kết quả phép dựng gây va chạm,
+  giao dịch hình được hoàn tác và trả thông báo chỉ rõ hai điểm.
+  Dữ liệu trùng đã tồn tại không bị tự động sửa.
+- Bốn ca hồi quy mới đạt, gồm điểm tự do, tọa độ nhập trùng, cập nhật
+  vị trí và trung điểm trùng với điểm khác. Ca ABC/ABD dùng chung ID
+  vẫn đạt. Bộ backend ngoại tuyến chạy 168 test, 0 failure/error và
+  3 mục skip. Bộ đầy đủ chạy 176 test, còn 5 failure baseline đã ghi.
+
+09/12/2026 | Tái sử dụng đỉnh có tên và tách dữ kiện đề khỏi hình minh họa
+
+- named_triangle_references tìm đỉnh đã có khi lệnh vẽ thêm tam giác
+  nêu cả điểm cũ và điểm mới. Tên H trong DPH dùng ID hiện có của H.
+  _keep_draw_tasks bỏ lệnh tạo lại H nếu planner đề xuất thêm.
+  Khi H mơ hồ, yêu cầu chọn hình chứa điểm cần dùng.
+- _answer_prompt_context loại tọa độ minh họa, số đo bố cục và dữ kiện
+  do planner tự đề xuất khỏi đầu vào lời giải hình học. Tọa độ đề cho
+  được đối chiếu lại với văn bản gốc. Nhãn hợp lệ và ký hiệu góc vuông
+  được chuyển riêng dưới dạng chú thích Canvas. _ground_geometry_checks
+  không xác nhận mệnh đề hình học từ tọa độ không truy được về dữ kiện.
+- triangle_area_from_givens xử lý các trường hợp diện tích tam giác có
+  dữ kiện số phù hợp, gồm hai cạnh góc vuông và ba cạnh. Ví dụ AC=9,
+  BC=16 và góc C vuông cho diện tích 72 dù hình phác dùng bố cục 3–4.
+  Chỉ hai độ dài và hình nhìn giống vuông chưa đủ để kết luận.
+- Năm regression mới đạt. Ca baseline xác nhận sai từ minh họa chuyển
+  sang đạt. Bộ 173 test ngoại tuyến đạt với 3 mục skip. Bộ đầy đủ
+  181 test còn 4 failure baseline và 3 mục skip.

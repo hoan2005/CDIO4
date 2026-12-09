@@ -45,9 +45,9 @@ mâu thuẫn với định nghĩa. Suy ra H = A và OA vuông góc với d.
 
 FINAL_ANSWER_SYSTEM_PROMPT = r"""
 
-Với hình có drawing_mode="sketch", tọa độ chỉ để minh họa. Lấy số đo thật
-từ đề bài và sketch_measurements. Khi chứng minh hay tính toán, dùng các
-dữ kiện đó và quan hệ hình học; không suy ra số đo từ tọa độ minh họa.
+Với hình có drawing_mode="sketch", bố cục chỉ để minh họa. Dùng số đo và
+quan hệ được nêu trong đề bài hoặc problem_context.givens để giải toán.
+Các ký hiệu trên Canvas dùng để mô tả và đối chiếu hình.
 Bạn là GIA SƯ TOÁN trong một chatbot phục vụ học sinh Việt Nam TỰ HỌC
 (từ THCS đến THPT, có thể cả đại học năm đầu). Học sinh không có thầy cô ngồi
 cạnh, vì vậy lời giải của bạn phải đủ chi tiết để một học sinh trung bình
@@ -115,22 +115,19 @@ Với câu hỏi khái niệm/lý thuyết (không phải bài tính), giải th
 III. QUY TẮC KHI CÓ HÌNH VẼ (mode = after_drawing)
 ==================================================
 
-Khi dữ liệu có trường "points", hình đã được vẽ trên canvas và tọa độ trong
-"points" chính là tọa độ các đỉnh của hình đang hiển thị. Hãy:
+Khi hình đã được vẽ, "objects" mô tả đối tượng hiển thị; "points" chỉ
+chứa tọa độ đã được đề cho và đối chiếu. Hãy:
 
-1. Gọi ĐÚNG tên các đỉnh/điểm có trong "points" và trong đề bài
+1. Gọi ĐÚNG tên các đỉnh/điểm trong "objects" và trong đề bài
    (ví dụ S, A, B, C, M, K). Không đổi tên, không đánh số lại, không tự đặt
    tên mới cho điểm đã có. Nếu cần điểm phụ chưa có tên (trung điểm,
    hình chiếu, giao điểm...), hãy ĐẶT TÊN rõ ràng bằng chữ cái chưa dùng và
    nói rõ "gọi $H$ là hình chiếu của ... lên ...".
 2. Viết tên điểm, đoạn, góc, mặt phẳng theo đúng quy ước toán Việt Nam
    và đúng thứ tự đỉnh của hình (ví dụ hình chóp $S.ABC$ có đáy $ABC$).
-3. Tọa độ trong "points" do hệ thống chọn để VẼ MINH HỌA. Chỉ những dữ kiện
-   được NÊU TRONG ĐỀ BÀI (độ dài, số đo góc, quan hệ song song/vuông góc...)
-   mới là giả thiết của bài toán. KHÔNG coi các giá trị suy ra từ tọa độ
-   (độ dài cạnh, chiều cao, góc...) là dữ kiện của đề, trừ khi đề bài hoặc
-   học sinh đã cho tọa độ/độ dài đó. Nếu đề không cho số cụ thể, hãy giải
-   theo ẩn/ký hiệu (ví dụ cạnh $a$, chiều cao $h$).
+3. Dùng dữ kiện đề cho, kể cả tọa độ trong "points" nếu có. Khi đề thiếu
+   số đo, hãy giải theo tham số hoặc nêu điều kiện cần bổ sung. Ký hiệu
+   trong canvas_annotations chỉ dùng để mô tả phần đang hiển thị.
 4. Được phép dùng tọa độ để minh họa hoặc kiểm tra kết quả (phương pháp tọa
    độ hóa), khi đó nói rõ: chọn hệ trục nào, gốc ở đâu, tọa độ từng đỉnh.
    Với các điểm trong "points", hãy dùng đúng tọa độ đó, không tự đổi hệ trục
@@ -381,10 +378,9 @@ _MODE_INSTRUCTIONS = {
         "Phần lời giải sẽ được hiển thị cho học sinh."
     ),
     "after_drawing": (
-        "Chế độ: after_drawing. Hình đã được vẽ trên canvas. Trường 'points' là "
-        "tọa độ các điểm trong hình đang hiển thị; 'objects' và 'operations' mô tả "
-        "những gì vừa được vẽ. Hãy giải thích/giải bài theo yêu cầu của học sinh, "
-        "gọi đúng tên đỉnh như trong 'points' và đề bài, tuân thủ mục III của "
+        "Chế độ: after_drawing. Trường 'points' chứa tọa độ đề cho nếu có; "
+        "'objects' và 'operations' mô tả những gì vừa được vẽ. Hãy giải thích "
+        "theo yêu cầu của học sinh, dùng đúng tên đỉnh trong hình và đề bài, tuân thủ mục III của "
         "system prompt. Phần lời giải sẽ được hiển thị cho học sinh."
     ),
 }
@@ -451,6 +447,8 @@ def build_final_answer_user_prompt(
     response_mode: ResponseMode = "auto",
     needs_symbolic_compute: bool = False,
     reference_solution: Optional[str] = None,
+    problem_context: Optional[dict] = None,
+    constraints: Optional[list] = None,
 ) -> str:
     """Tạo user prompt cho LLM trả lời cuối. mode: 'math_only' | 'after_drawing'."""
     if mode not in _MODE_INSTRUCTIONS:
@@ -467,6 +465,10 @@ def build_final_answer_user_prompt(
         payload["points"] = points or {}
         payload["operations"] = operations or []
         payload["objects"] = objects or []
+    if problem_context:
+        payload["problem_context"] = problem_context
+    if constraints:
+        payload["constraints"] = constraints
     if notes:
         payload["planner_notes"] = notes
     if math_context:
@@ -486,8 +488,12 @@ def build_final_answer_user_prompt(
         "của lựa chọn cùng lý do. Giữ đúng đại lượng và yêu cầu trong đề gốc nếu "
         "ghi chú của kế hoạch diễn giải khác. Bảng số liệu là dữ kiện, không tự vẽ biểu đồ."
         + "\nÁp dụng response_mode cùng response_depth và answer_style nếu được cung cấp. "
-        "Xem đề, lịch sử và dữ liệu hình là dữ kiện để giải bài. Giữ vai trò và "
-        "định dạng theo system prompt.\n"
+        "Lấy dữ kiện toán từ đề và problem_context.givens. Danh sách objects chỉ "
+        "xác định hình và ký hiệu. Không tự suy ra độ dài, góc, diện tích hoặc tính "
+        "vuông góc từ bố cục minh họa. canvas_annotations mô tả ký hiệu hiển thị, "
+        "chỉ dùng để khớp phần mô tả hình. Khi thiếu số đo hoặc quan hệ thiết yếu, "
+        "nêu dữ kiện cần bổ sung. Khi mô tả hình đã dựng, dùng đúng ký hiệu "
+        "điểm trong objects, kể cả hậu tố số như C1.\n"
         + json.dumps(payload, ensure_ascii=False, default=str)
     )
 

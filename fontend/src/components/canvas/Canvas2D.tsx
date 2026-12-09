@@ -19,7 +19,10 @@ import type {
   ObjectStyle,
 } from '@/types'
 import {
+  canvasPointMarkerKey,
+  getCanvasPointMarkerOwners,
   getCanvasPointTargets,
+  pointReference,
   type CanvasPointTarget,
 } from '@/utils/canvasPointTargets'
 
@@ -125,6 +128,7 @@ interface Canvas2DProps {
   objects: CanvasObjectWithMeta[]
   width?: number
   height?: number
+  showAxes?: boolean
   // Props truyền từ state global (Zustand)
   onObjectSelect?: (id: string | null, x: number, y: number) => void
   selectedObjectId?: string | null
@@ -174,6 +178,7 @@ export default function Canvas2D({
   objects,
   width = 800,
   height = 600,
+  showAxes = true,
   onObjectSelect,
   selectedObjectId,
   onRemoveObject,
@@ -209,7 +214,7 @@ export default function Canvas2D({
   const [localSelection, setLocalSelection] = useState<{id: string, x: number, y: number} | null>(null)
   
   const activeSelectedId = selectedObjectId !== undefined ? selectedObjectId : localSelection?.id
-  const menuPosition = localSelection
+  const menuPosition = localSelection?.id === activeSelectedId ? localSelection : null
 
   const [scale, setScale] = useState(40)
   const [verticalRatio, setVerticalRatio] = useState(1)
@@ -233,6 +238,8 @@ export default function Canvas2D({
     () => getCanvasPointTargets(objects, '2d'),
     [objects],
   )
+
+  const pointMarkerOwners = useMemo(() => getCanvasPointMarkerOwners(objects2D), [objects2D])
 
   const plotView = useMemo(() => {
     const latest = [...objects2D].reverse().find(({ object }) =>
@@ -479,13 +486,13 @@ export default function Canvas2D({
     event.cancelBubble = true
     if (selectedStartPoint) {
       // Already have a start point selected
-      if (selectedStartPoint.name === point.name) {
+      if (pointReference(selectedStartPoint) === pointReference(point)) {
         // Repeated clicks on the start point must not cancel the connection.
         return
       } else {
         // Clicked a different point - connect them
         event.cancelBubble = true
-        onConnectPoints?.(selectedStartPoint.name, point.name)
+        onConnectPoints?.(pointReference(selectedStartPoint), pointReference(point))
         setSelectedStartPoint(null)
         setLocalSelection(null)
         lastPointPress.current = null
@@ -496,14 +503,14 @@ export default function Canvas2D({
     // No start point selected yet - check for double-click
     const now = Date.now()
     const previous = lastPointPress.current
-    if (previous?.name === point.name && now - previous.time <= 600) {
+    if (previous?.name === pointReference(point) && now - previous.time <= 600) {
       event.cancelBubble = true
       setSelectedStartPoint(point)
       setLocalSelection(null)
       lastPointPress.current = null
       return
     }
-    lastPointPress.current = { name: point.name, time: now }
+    lastPointPress.current = { name: pointReference(point), time: now }
   }
 
   const handleMouseUp = (_event: any) => {
@@ -512,6 +519,7 @@ export default function Canvas2D({
 
   const resetView = () => {
     fitPlot()
+    onObjectSelect?.(null, 0, 0)
     setLocalSelection(null)
     setSelectedStartPoint(null)
   }
@@ -552,18 +560,21 @@ export default function Canvas2D({
           <Rect name="canvas-background" x={0} y={0} width={canvasWidth} height={canvasHeight} fill="#F8FAFC" />
           {gridLines}
 
-          {/* TRỤC X & Y */}
-          <Line points={[0, originY, canvasWidth, originY]} stroke="#000000" strokeWidth={1.8} />
-          <Line points={[canvasWidth - 12, originY - 6, canvasWidth, originY, canvasWidth - 12, originY + 6]} stroke="#000000" strokeWidth={2} lineCap="round" lineJoin="round" />
-          <Line points={[originX, 0, originX, canvasHeight]} stroke="#000000" strokeWidth={1.8} />
-          <Line points={[originX - 6, 12, originX, 0, originX + 6, 12]} stroke="#000000" strokeWidth={2} lineCap="round" lineJoin="round" />
+          {showAxes && (
+            <>
+              <Line points={[0, originY, canvasWidth, originY]} stroke="#000000" strokeWidth={1.8} />
+              <Line points={[canvasWidth - 12, originY - 6, canvasWidth, originY, canvasWidth - 12, originY + 6]} stroke="#000000" strokeWidth={2} lineCap="round" lineJoin="round" />
+              <Line points={[originX, 0, originX, canvasHeight]} stroke="#000000" strokeWidth={1.8} />
+              <Line points={[originX - 6, 12, originX, 0, originX + 6, 12]} stroke="#000000" strokeWidth={2} lineCap="round" lineJoin="round" />
 
-          <Text x={Math.min(canvasWidth - 25, Math.max(8, originX + 10))} y={8} text="Y" fontSize={16} fontStyle="bold" fill="#475569" />
-          <Text x={canvasWidth - 30} y={Math.min(canvasHeight - 22, Math.max(8, originY - 24))} text="X" fontSize={16} fontStyle="bold" fill="#475569" />
-          {axisLabels}
+              <Text x={Math.min(canvasWidth - 25, Math.max(8, originX + 10))} y={8} text="Y" fontSize={16} fontStyle="bold" fill="#475569" />
+              <Text x={canvasWidth - 30} y={Math.min(canvasHeight - 22, Math.max(8, originY - 24))} text="X" fontSize={16} fontStyle="bold" fill="#475569" />
+              {axisLabels}
 
-          {originX >= 0 && originX <= canvasWidth && originY >= 0 && originY <= canvasHeight && (
-            <Text x={originX + 7} y={originY + 7} text="0" fontSize={11} fill="#475569" />
+              {originX >= 0 && originX <= canvasWidth && originY >= 0 && originY <= canvasHeight && (
+                <Text x={originX + 7} y={originY + 7} text="0" fontSize={11} fill="#475569" />
+              )}
+            </>
           )}
 
           {/* OBJECTS */}
@@ -597,7 +608,7 @@ export default function Canvas2D({
                         text={label} fontSize={12} fill={color} listening={false} />
                     </React.Fragment>
                   })}
-                  {graph.markers?.filter(isExtremum).map(({ position }) => {
+                  {showAxes && graph.markers?.filter(isExtremum).map(({ position }) => {
                     if (position.includes(0)) return null
                     const [x, y] = toCanvasPoint(...position)
                     if (x < 0 || x > canvasWidth || y < 0 || y > canvasHeight) return null
@@ -622,7 +633,7 @@ export default function Canvas2D({
                     const preferredLabelY = label === 'Cực tiểu' ? y + 8 : y - 20
                     const labelY = preferredLabelY < 4 ? y + 8
                       : preferredLabelY > canvasHeight - 16 ? y - 20 : preferredLabelY
-                    const showCoordinates = !extremum || originX < 0 || originX > canvasWidth
+                    const showCoordinates = !showAxes || !extremum || originX < 0 || originX > canvasWidth
                       || originY < 18 || originY > canvasHeight - 18
                     return <React.Fragment key={label + position.join(',')}>
                       <Circle x={x} y={y} radius={extremum ? 5 : 4} fill={open ? '#F8FAFC' : currentColor}
@@ -725,6 +736,8 @@ export default function Canvas2D({
                     onTap={(e) => handleObjectClick(e, item.id)}
                   />
                   {vertexCoordinates.map(vertex => {
+                    const key = canvasPointMarkerKey(vertex.name, [vertex.x, vertex.y], item.object.point_ids?.[vertex.name])
+                    if (pointMarkerOwners.get(key) !== item.id) return null
                     const [pointX, pointY] = toCanvasPoint(vertex.x, vertex.y)
                     const directionX = vertex.x - centroid.x
                     const directionY = vertex.y - centroid.y
@@ -930,6 +943,11 @@ export default function Canvas2D({
               const obj = item.object as any
               const pos = obj.position ?? obj.coordinates?.position ?? (obj.coordinates && Object.values(obj.coordinates)[0])
               if (!Array.isArray(pos) || pos.length < 2) return null
+              if (typeof obj.label === 'string') {
+                const key = canvasPointMarkerKey(obj.label, pos, item.object.point_ids?.[obj.label])
+                const owner = pointMarkerOwners.get(key)
+                if (owner && owner !== item.id) return null
+              }
               const [x, y] = toCanvasPoint(Number(pos[0]), Number(pos[1]))
               const color = getRenderColor(item.id, obj.color || obj.style?.color, '#DC2626')
               return <React.Fragment key={item.id}>
@@ -1031,10 +1049,10 @@ export default function Canvas2D({
             <>
               {pointTargets.map(point => {
                 const [x, y] = toCanvasPoint(point.position[0], point.position[1])
-                const isStart = point.name === selectedStartPoint.name
+                const isStart = pointReference(point) === pointReference(selectedStartPoint)
                 return (
                   <Circle
-                    key={`connection-target-${point.name}`}
+                    key={`connection-target-${pointReference(point)}`}
                     x={x}
                     y={y}
                     radius={isStart ? 10 : 9}
@@ -1071,7 +1089,7 @@ export default function Canvas2D({
             const [x, y] = toCanvasPoint(point.position[0], point.position[1])
             return (
               <Circle
-                key={`point-target-${point.name}`}
+                key={`point-target-${pointReference(point)}`}
                 x={x}
                 y={y}
                 radius={10}

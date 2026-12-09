@@ -52,6 +52,7 @@ def _run_chat(data: ChatRequest, on_progress=None):
         else:
             result = xuly_chatbot.xuly_thongtin(
                 data.message, data.conversation_id, response_mode=data.response_mode,
+                **({"selected_object_ids": data.selected_object_ids} if data.selected_object_ids is not None else {}),
             )
         if trace.models:
             result["message"]["llm_models"] = trace.models
@@ -146,6 +147,7 @@ def chat_with_media(data: ChatRequest):
     return xuly_chatbot.xuly_thongtin(
         "\n\n".join(filter(None, [question, *sections])), data.conversation_id,
         response_mode=data.response_mode,
+        **({"selected_object_ids": data.selected_object_ids} if data.selected_object_ids is not None else {}),
     )
 
 

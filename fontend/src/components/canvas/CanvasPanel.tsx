@@ -14,6 +14,7 @@ import Canvas3D from './Canvas3D'
 // ============================================================
 
 export default function CanvasPanel({ onHideCanvas }: { onHideCanvas: () => void }) {
+  const [showAxes2D, setShowAxes2D] = useState(true)
   const [showAxes, setShowAxes] = useState(true)
   const [showGrid, setShowGrid] = useState(true)
 
@@ -50,6 +51,12 @@ export default function CanvasPanel({ onHideCanvas }: { onHideCanvas: () => void
       state =>
         state.connectCanvasPoints
     )
+
+  const selectedObjectId = useAppStore(state => state.selectedObject.id)
+  const setSelectedObject = useAppStore(state => state.setSelectedObject)
+  const selectObject = (id: string | null, x?: number, y?: number) => {
+    setSelectedObject({ id, x: x ?? null, y: y ?? null })
+  }
 
   // ==========================================================
   // RENDER
@@ -307,10 +314,12 @@ export default function CanvasPanel({ onHideCanvas }: { onHideCanvas: () => void
         {/* Mô tả chế độ hiện tại */}
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, pointerEvents: 'auto' }}>
-          {canvasMode === '3d' && [
+          {(canvasMode === '2d' ? [
+            { label: 'Trục tọa độ', visible: showAxes2D, toggle: () => setShowAxes2D(value => !value) },
+          ] : [
             { label: 'Hệ trục', visible: showAxes, toggle: () => setShowAxes(value => !value) },
             { label: 'Lưới', visible: showGrid, toggle: () => setShowGrid(value => !value) },
-          ].map(({ label, visible, toggle }) => (
+          ]).map(({ label, visible, toggle }) => (
             <button key={label} type="button" aria-pressed={visible} onClick={toggle}
               style={{
                 padding: '7px 10px', borderRadius: 8, cursor: 'pointer', whiteSpace: 'nowrap',
@@ -399,9 +408,12 @@ export default function CanvasPanel({ onHideCanvas }: { onHideCanvas: () => void
           {canvasMode === '2d' ? (
 
             <Canvas2D
+              showAxes={showAxes2D}
               objects={
                 canvasObjects
               }
+              selectedObjectId={selectedObjectId}
+              onObjectSelect={selectObject}
               onSendMessage={sendMessage}
               onConnectPoints={connectCanvasPoints}
             />
@@ -415,6 +427,8 @@ export default function CanvasPanel({ onHideCanvas }: { onHideCanvas: () => void
               onSwitchTo2D={() => setCanvasMode('2d')}
               showAxes={showAxes}
               showGrid={showGrid}
+              selectedObjectId={selectedObjectId}
+              onObjectSelect={selectObject}
               onSendMessage={sendMessage}
               onConnectPoints={connectCanvasPoints}
             />

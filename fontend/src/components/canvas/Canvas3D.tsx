@@ -16,6 +16,7 @@ import {
 import type { CanvasObjectWithMeta } from '@/types'
 import {
   getCanvasPointTargets,
+  pointReference,
   type CanvasPointTarget,
 } from '@/utils/canvasPointTargets'
 
@@ -612,13 +613,13 @@ function Canvas3DView({
     event.stopPropagation()
     if (selectedStartPoint) {
       // Already have a start point selected
-      if (selectedStartPoint.name === point.name) {
+      if (pointReference(selectedStartPoint) === pointReference(point)) {
         // Keep the start point selected when a double click emits another click.
         return
       } else {
         // Clicked a different point - connect them
         event.stopPropagation()
-        onConnectPoints?.(selectedStartPoint.name, point.name)
+        onConnectPoints?.(pointReference(selectedStartPoint), pointReference(point))
         setSelectedStartPoint(null)
         setHoverTarget(null)
         setLocalSelection(null)
@@ -630,14 +631,14 @@ function Canvas3DView({
     // No start point selected yet - check for double-click
     const now = Date.now()
     const previous = lastPointPress.current
-    if (previous?.name === point.name && now - previous.time <= 600) {
+    if (previous?.name === pointReference(point) && now - previous.time <= 600) {
       event.stopPropagation()
       setSelectedStartPoint(point)
       setLocalSelection(null)
       lastPointPress.current = null
       return
     }
-    lastPointPress.current = { name: point.name, time: now }
+    lastPointPress.current = { name: pointReference(point), time: now }
   }
 
   const view = useMemo(() => {
@@ -731,10 +732,10 @@ function Canvas3DView({
       {selectedStartPoint && (
         <>
           {pointTargets.map(point => {
-            const isStart = point.name === selectedStartPoint.name
+            const isStart = pointReference(point) === pointReference(selectedStartPoint)
             return (
               <mesh
-                key={`connection-target-${point.name}`}
+                key={`connection-target-${pointReference(point)}`}
                 position={point3(point.position)}
                 renderOrder={10}
                 raycast={() => {}}
@@ -774,7 +775,7 @@ function Canvas3DView({
       )}
       {pointTargets.map(point => (
         <mesh
-          key={`point-target-${point.name}`}
+          key={`point-target-${pointReference(point)}`}
           userData={{ connectionPoint: true }}
           position={point3(point.position)}
           onPointerDown={(event) => event.stopPropagation()}
