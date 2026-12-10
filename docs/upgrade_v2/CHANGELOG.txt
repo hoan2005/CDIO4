@@ -138,3 +138,154 @@ UTF-8
   trong ma trận. Bộ backend đầy đủ chạy 191 test, còn 3 lỗi kiểm định
   baseline và 3 mục skip. Frontend đạt 12 test và build. Chi tiết phạm
   vi, câu lệnh và rollback xem 02_GEOMETRY_ENGINE.txt.
+
+10/12/2026 | Giai đoạn 03 · Dynamic Geometry
+
+- Dependency Graph theo ID dùng cạnh thuận/ngược để sắp xếp topo nhánh
+  bị ảnh hưởng. Thiếu nguồn, vòng lặp hoặc phép dựng mất nghiệm đều có
+  đường báo lỗi và rollback. Giữ ID của điểm sinh khi tính lại hình.
+- Các thao tác Canvas dùng chung giao dịch Python với revision. Thêm
+  move_point, xóa/đổi ký hiệu bằng ID, hoàn tác/làm lại và snapshot để
+  đồng bộ khi xung đột. Bảo vệ điểm cố định, độ dài, góc vuông, song song
+  và các điều kiện hình học bắt buộc đã lưu.
+- Canvas 2D hỗ trợ kéo trong hệ tọa độ thật. Canvas 3D raycast và kéo
+  trên mặt phẳng XY hoặc theo trục. Preview chạy bằng requestAnimationFrame.
+  Hai phép kéo kiểm thử trình duyệt đều có 0 POST trong lúc di chuyển,
+  1 POST khi thả và 0 request chat.
+- Kết quả kiểm thử, cách đo, giới hạn hiệu năng và rollback được ghi
+  trong 03_DYNAMIC_GEOMETRY.txt.
+
+10/12/2026 | Sửa kế hoạch dựng đoạn từ tọa độ đã cho
+
+- Tái hiện lỗi points.0 từ lệnh create_segment khi kế hoạch đặt cặp
+  tọa độ trực tiếp vào points. Orchestrator nhận dạng yêu cầu chỉ dựng
+  đoạn với hai tọa độ và tùy chọn trung điểm. Tạo đầu mút trước rồi
+  dùng lại hai tham chiếu @key cho đoạn và trung điểm.
+- Cập nhật prompt và hướng dẫn Construction Plan để phân biệt
+  coordinates của create_point với các chuỗi tham chiếu trong points.
+  Hai regression mới kiểm tra cả câu trong ảnh và các biến thể tham
+  chiếu, thứ tự đầu mút, tọa độ 3D và phạm vi yêu cầu.
+- Hai regression mới đạt. Toàn bộ backend chạy 206 test, với 3 lỗi kiểm
+  định nghiệm baseline đã biết và 3 mục skip. Câu trong ảnh dựng đúng
+  A(0,0), B(6,0), đoạn AB và M(3,0) qua đường xử lý chat.
+
+10/12/2026 | Lệnh in trạng thái Canvas
+
+- Gửi `/canvas` qua chat để in JSON gồm conversation_id, canvas_revision
+  và canvas_objects của hội thoại hiện tại ra stdout của backend. Lệnh
+  đọc trạng thái và trả xác nhận với số đối tượng qua chat.
+- Kiểm thử route chat xác nhận Canvas trống, Canvas có điểm, phạm vi
+  hội thoại, delta rỗng và đường thực thi không gọi planner.
+
+10/12/2026 | In Canvas tự động khi phát triển
+
+- Handler dùng chung của `POST /chat` và `POST /chat/stream` gọi
+  `print(..., flush=True)` sau mỗi lần xử lý. JSON lấy theo hội thoại
+  vừa gửi và chứa trạng thái Canvas sau thao tác. Gửi `/canvas` cũng chỉ
+  tạo một bản in.
+- Regression gửi câu vẽ đoạn thẳng qua route chat và đối chiếu các đối
+  tượng vừa tạo cùng revision với JSON in ra.
+
+10/12/2026 | Chat đọc tọa độ Canvas sau cập nhật
+
+- Câu hỏi trực tiếp về tọa độ của một điểm dùng ID trong Geometry
+  Registry của hội thoại để đọc trạng thái hiện tại. Câu trả lời ghi
+  rõ tọa độ trên Canvas và không đưa dữ liệu đó vào bài toán đang giải.
+- Danh sách điểm trùng tên được thu hẹp bằng hình đã chọn. Nếu vẫn còn
+  nhiều điểm, yêu cầu chọn hình hoặc dùng ID. Kiểm thử bao phủ thao tác
+  kéo qua API, tọa độ 2D/3D, trùng ký hiệu, tra bằng ID và điểm bị thiếu.
+
+10/12/2026 | Dựng ba đường cao và trực tâm tam giác
+
+- Yêu cầu trực tiếp được lập kế hoạch bằng các Geometry Command hiện có.
+  Dùng lại tam giác cùng tên nếu xác định duy nhất, giữ các hình đã dựng
+  và dùng ID nguồn để cập nhật trực tâm khi kéo đỉnh. Khi dựng mới, chọn
+  bố cục minh họa không suy biến. Với tam giác vuông, trực tâm là đỉnh
+  góc vuông.
+- Hiển thị lỗi cụ thể trong phản hồi chat khi kế hoạch không hợp lệ.
+  Lỗi công cụ chưa được hỗ trợ nêu tên công cụ mà kế hoạch đề xuất.
+- Kiểm thử Canvas trống, tam giác tù đã có trọng tâm, dựng lại, di chuyển
+  đỉnh, tam giác vuông và thông báo khi planner đề xuất công cụ chưa có.
+- Cả bốn regression mới đạt. Bộ backend chạy 214 test với 3 lỗi kiểm
+  định nghiệm có từ baseline và 3 mục skip.
+
+10/12/2026 | Vẽ đoạn đường cao và ký hiệu vuông góc
+
+- Dùng hình chiếu để dựng chân đường cao, vẽ đoạn hữu hạn từ đỉnh đến
+  chân và gắn dấu góc vuông theo ID. Tính trực tâm qua các cặp đỉnh và
+  chân đường cao, đồng thời giữ các phép dựng phụ thuộc khi dời đỉnh.
+- Canvas 2D chỉ vẽ nét đứt từ đầu cạnh đến chân đường cao nếu chân nằm
+  ngoài cạnh. Tam giác nhọn minh họa giữ ba đoạn đường cao trong hình.
+- Gửi lại câu lệnh cho hình đã dựng sẽ ẩn các đường cao vô hạn do phiên
+  bản trước tạo và giữ ID trực tâm H. Tam giác vuông dùng chung ID
+  đỉnh góc vuông cho hai chân trùng nhau và chỉ vẽ một dấu tại đỉnh đó.
+- Test bao phủ ba ký hiệu, độ dài hữu hạn, tam giác nhọn/tù/vuông, cập
+  nhật khi dời đỉnh, tương thích hình đã dựng và nét đứt ngoài cạnh.
+- Backend chạy 215 test với 3 lỗi kiểm định nghiệm có từ baseline và
+  3 mục skip. Bộ test frontend và TypeScript/Vite build đạt.
+
+10/12/2026 | Dựng tiếp tuyến tại điểm trên đường tròn và hiện chi tiết lỗi
+
+- Tái hiện lỗi khi kế hoạch tiếp tuyến đưa hai điểm vào
+  create_perpendicular_line và thiếu tham chiếu đường. Yêu cầu trực tiếp
+  có tâm, bán kính và tên điểm tiếp xúc được lập thành create_point,
+  create_circle, create_point_on_circle và create_tangent. Lệnh cuối
+  nhận ID điểm và ID đường tròn. Gửi lại câu lệnh giữ các ID đã dựng.
+- Chat hiển thị giai đoạn, số thứ tự lệnh, mã lỗi, trường bị sai, số phần
+  tử nhận được và trường bắt buộc bị thiếu. Lỗi hình học lúc thực thi
+  nêu công cụ và lý do. Stream báo loại lỗi với lỗi nội bộ và ghi
+  traceback vào terminal.
+- Regression bao phủ câu lệnh gốc, gửi lại, kéo điểm tiếp xúc, lỗi schema
+  và rollback khi dựng tiếp tuyến với điểm nằm trong đường tròn.
+- Ba regression mới đạt. Bộ backend chạy 218 test, còn 3 lỗi kiểm định
+  nghiệm baseline và 3 mục skip.
+
+10/12/2026 | Đường chéo hình vuông, đoạn có độ dài bắt buộc và tứ giác tự do
+
+- Geometry Command phân giải đỉnh sinh theo tham chiếu tạm như
+  `@square.vertex3` và `@square.vertex4` thành ID trước khi chạy lệnh.
+  Đường chéo giữ ID đỉnh và cập nhật khi hình vuông thay đổi.
+- Chat dựng đoạn biết độ dài với điểm đầu cố định và đầu còn lại kéo
+  được trên quỹ tích tròn. Lệnh sửa độ dài dùng đoạn hiện có, giữ ID
+  và điểm neo khi có thể. Thay độ dài do thao tác Canvas quản lý vẫn
+  kiểm tra các ràng buộc hình học khác trong cùng giao dịch.
+- Hình vuông dùng công thức dựng, kể cả khi kéo trực tiếp một đỉnh được
+  sinh ra. Tứ giác tự do dùng bốn điểm độc lập và có thể khởi tạo với
+  bố cục vuông. Frontend có preview cục bộ cho đỉnh sinh của hình
+  vuông và đầu mút của đoạn dựng biết độ dài.
+- Kiểm thử câu lệnh chat, kéo đỉnh, sửa đoạn đã có, ràng buộc giữ độ
+  dài, bảo toàn ID và trường hợp điểm neo đã có trên Canvas.
+- Sáu regression backend mới và hai regression preview mới đạt. Toàn
+  bộ backend chạy 224 test với 3 lỗi kiểm định nghiệm baseline và
+  3 mục skip. Bộ test frontend và bản build đạt.
+
+10/12/2026 | Giao điểm hai đường thẳng và kéo hình lập phương
+
+- Tách yêu cầu tọa độ bốn điểm thành Construction Plan gồm hai
+  create_line và một create_line_intersection. Giao điểm dùng ID hai
+  đường và cập nhật khi kéo đầu mút.
+- Yêu cầu dựng lập phương có tên đỉnh và cạnh tạo khối từ một điểm
+  neo cùng độ dài cạnh. Hai đường chéo dùng ID của các đỉnh đối diện
+  và xuất hiện trong delta Canvas.
+- Kéo một đỉnh của lập phương biết cạnh sẽ tịnh tiến cả khối và các
+  đường chéo. Lập phương hợp lệ theo schema cũ cũng di chuyển đồng
+  bộ qua ID. Backend kiểm tra ba trục, độ dài cạnh và tám đỉnh trước
+  khi commit. Nếu khối cũ đã méo, thao tác bị từ chối với lý do.
+- Ba regression backend mới và regression preview 3D đạt. Backend
+  chạy 227 test với 3 lỗi kiểm định nghiệm baseline và 3 mục skip.
+  Bộ test frontend và bản build đạt.
+
+10/12/2026 | Giai đoạn 04 · Giao diện hình học VisualMath
+
+- Tham khảo a1.svg và a2.svg để bố trí bộ công cụ 2D/3D có biểu tượng
+  riêng, Canvas, bảng đối tượng, ngữ cảnh, thuộc tính và Chat AI.
+- Dựng hình theo quy trình chọn đầu vào, xem trước qua Geometry
+  Engine, xác nhận và hoàn thành. Preview kiểm tra revision và phục
+  hồi Canvas sau khi tính. Undo/Redo lưu thay đổi hình và kiểu hiển thị.
+- Thêm chọn vùng 2D, phân giải đối tượng chồng nhau, khung vừa hình,
+  điều khiển bảng và Canvas toàn màn hình. Hiển thị nét khuất cho
+  đa diện, hỗ trợ ký hiệu góc và giảm trùng nhãn điểm.
+- Gắn nhiều hình vào câu hỏi, liên kết đối tượng và phép dựng trong
+  lời giải, theo dõi phiên bản Canvas lúc gửi và dữ kiện đã đổi.
+- Tool coverage, lệnh kiểm thử và bộ ảnh đối chiếu tại
+  04_GEOMETRY_UI.txt và screenshots/.

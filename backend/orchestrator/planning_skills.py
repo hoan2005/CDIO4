@@ -195,8 +195,22 @@ def build_planner_prompt(selected, operations):
         parts.append(
             "Với yêu cầu chỉ dựng hình hoặc đo hình đang có, ưu tiên trả JSON "
             '{"geometry_commands":[{"tool":"create_midpoint","points":["ID_A","ID_B"],"label":"M"}]}. '
+            "Với đỉnh sinh bởi một đa giác đã dựng trong plan, dùng @key.vertex3 cho đỉnh thứ ba "
+            "hoặc @key.vertex4 cho đỉnh thứ tư, ví dụ @square.vertex3 cho C. "
+            "Vẽ hình vuông có ràng buộc bằng create_square. Tứ giác tự do dùng bốn create_point và create_polygon. "
+            "Lập phương chỉ biết cạnh dùng create_cube với một ID neo, length và normal. "
+            "Hai đường chéo không gian thông dụng nối đỉnh 1 với 7, và 2 với 8 bằng create_segment. "
+            "Hai đường thẳng cắt nhau dùng hai create_line và create_line_intersection. "
+            "Vẽ đoạn có độ dài bắt buộc bằng create_point với fixed=true cho điểm neo và create_segment_with_length. "
             "Dùng ID Canvas của điểm và đối tượng. Dùng key để đặt khóa kết quả, tham chiếu bằng @key "
-            "từ lệnh đứng sau. Chỉ đặt tọa độ cho điểm tự do; dùng phép dựng để tính điểm phụ thuộc. "
+            "từ lệnh đứng sau. Mỗi phần tử trong points phải là chuỗi ID hoặc @key. "
+            'Với điểm mới A có tọa độ (1, 2), đặt {"tool":"create_point","key":"a","label":"A","coordinates":[1,2]} '
+            'trước lệnh dùng điểm, rồi tham chiếu bằng "@a". Đặt tọa độ của điểm tự do trong coordinates '
+            "và dùng phép dựng để tính điểm phụ thuộc. "
+            "Đường cao của tam giác hiển thị là đoạn từ đỉnh đến chân hình chiếu và có dấu góc vuông tại chân. "
+            "Chỉ vẽ đường thẳng kéo dài khi người dùng yêu cầu đường thẳng chứa đường cao. "
+            "Tiếp tuyến tại một điểm trên đường tròn dùng create_tangent. Truyền một ID điểm vào points "
+            "và một ID đường tròn vào objects. Dùng create_point_on_circle để dựng điểm tiếp xúc. "
             "Góc nhập theo độ. Thêm dimension 2d hoặc 3d khi cần. "
             "Khi dữ kiện thiết yếu còn thiếu, dùng clarify. Khi cần giải bài, dùng tasks hiện có. "
             "Các chữ ký Geometry Command gồm\n" + "\n".join(signatures)

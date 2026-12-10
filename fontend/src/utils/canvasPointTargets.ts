@@ -40,7 +40,8 @@ export function getCanvasPointTargets(
     const addPoint = (name: unknown, position: unknown) => add(name, position, item.object.point_ids)
 
     if (object.kind === 'point') {
-      addPoint(object.label, object.position)
+      add(object.label, object.position, item.object.point_ids ?? (typeof object.label === 'string'
+        ? { [object.label]: item.id } : undefined))
     }
     if (object.center_name) addPoint(object.center_name, object.center)
 

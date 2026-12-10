@@ -1,5 +1,13 @@
 ## Hình chiếu vuông góc (projection)
 
+- Trong Construction Plan, nếu đề cho phương trình mặt phẳng, dùng
+  `create_plane_from_normal` với `origin` là tọa độ một điểm thuộc mặt phẳng
+  và `normal` là pháp tuyến. Ví dụ `z=0` dùng `origin:[0,0,0]` và `normal:[0,0,1]`.
+  Nếu đề cho ba điểm xác định mặt phẳng, truyền ba ID hoặc `@key` vào
+  `create_plane.points`. Dùng ID hoặc `@key` của điểm nguồn trong
+  `create_projection.points` và của mặt phẳng trong `create_projection.objects`.
+  Dùng kết quả chiếu làm đầu mút của `create_segment`. Điểm nguồn tự do dùng
+  `create_point` với `coordinates` ban đầu, giữ `fixed=false`.
 - Dựng hình chiếu bằng `draw_point`, trường `name` là tên chân chiếu.
   Khai báo phép dựng trong map `input.constructions`. Ví dụ hình chiếu H
   của P lên (ABC) dùng

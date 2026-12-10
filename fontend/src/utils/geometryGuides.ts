@@ -7,6 +7,37 @@ export type ScenePoint = [number, number, number]
 export const guideKey = (points: ScenePoint[]) =>
   JSON.stringify(points.map(p => p.join(',')).sort())
 
+function extensionEndpoint(start: ScenePoint, end: ScenePoint, foot: ScenePoint) {
+  const direction = end.map((value, i) => value - start[i])
+  const lengthSquared = direction.reduce((sum, value) => sum + value * value, 0)
+  if (lengthSquared === 0) return undefined
+  const parameter = direction.reduce((sum, value, i) => sum + value * (foot[i] - start[i]), 0) / lengthSquared
+  if (parameter < -1e-6) return start
+  if (parameter > 1 + 1e-6) return end
+  return undefined
+}
+
+export function projectionExtensions2D(items: CanvasObjectWithMeta[]): ScenePoint[][] {
+  const byId = new Map(items.map(({id, object}) => [id, object]))
+  const edges = new Map<string, ScenePoint[]>()
+  for (const {object, visible} of items) {
+    if (!visible || object.kind !== 'point' || object.dimension !== '2d') continue
+    const recipe = object.geometry_command
+    const source = recipe?.objects?.[0]
+    if (recipe?.tool !== 'create_projection' || !recipe.show_extension || !source) continue
+    const line = byId.get(source)
+    if (line?.kind !== 'line' || line.dimension !== '2d') continue
+    const [start, end] = line.points.map(([x, y]): ScenePoint => [x, y, 0])
+    const foot: ScenePoint = [object.position[0], object.position[1], 0]
+    const endpoint = extensionEndpoint(start, end, foot)
+    if (endpoint) {
+      const edge = [endpoint, foot]
+      edges.set(guideKey(edge), edge)
+    }
+  }
+  return [...edges.values()]
+}
+
 function collectGuides(
   vertices: Record<string, ScenePoint>, relations: unknown[],
   drawnEdges: Set<string>, drawnFaces: Set<string>, constructions: Record<string, unknown>,
@@ -68,12 +99,8 @@ function collectGuides(
         add([b, c], 2)
         const start = vertices[b], end = vertices[c], foot = vertices[result]
         if (!start || !end || !foot) break
-        const direction = end.map((value, i) => value - start[i])
-        const lengthSquared = direction.reduce((sum, value) => sum + value * value, 0)
-        if (lengthSquared === 0) break
-        const parameter = direction.reduce((sum, value, i) => sum + value * (foot[i] - start[i]), 0) / lengthSquared
-        if (parameter < -1e-6) add([b, result], 2)
-        if (parameter > 1 + 1e-6) add([c, result], 2)
+        const endpoint = extensionEndpoint(start, end, foot)
+        if (endpoint) add([endpoint === start ? b : c, result], 2)
         break
       }
       case 'plane_perpendicular_foot':

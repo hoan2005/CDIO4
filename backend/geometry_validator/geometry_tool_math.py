@@ -225,6 +225,27 @@ def polyhedron(kind, base, top, height):
             "height": abs(float(height)), "base_area": polygon_area(base)}
 
 
+def validate_cube_vertices(obj):
+    """Check the three equal perpendicular axes and their eight vertex sums."""
+    vertices = obj.get("vertices", {})
+    order = [*obj.get("base_order", []), *obj.get("top_order", [])] or list(vertices)
+    if len(order) != 8 or any(name not in vertices for name in order):
+        raise GeometryCommandError("degenerate_geometry", "Hình lập phương cần đủ tám đỉnh.")
+    coordinates = np.asarray([vertices[name] for name in order], dtype=float)
+    require(coordinates.shape == (8, 3), "Tọa độ hình lập phương phải có ba chiều.")
+    offsets = coordinates - coordinates[0]
+    u, v, w = offsets[[1, 3, 4]]
+    axes = np.array([u, v, w])
+    length = norm(u)
+    require(length > EPS, "Cạnh lập phương phải có độ dài dương.")
+    normalized = axes / length
+    expected = np.array([np.zeros(3), u, u + v, v, w, u + w, u + v + w, v + w])
+    require(np.allclose(normalized @ normalized.T, np.eye(3), rtol=0, atol=1e-7)
+            and np.allclose((offsets - expected) / length, 0, rtol=0, atol=1e-7),
+            "Các đỉnh không tạo thành hình lập phương với ba trục vuông góc và các cạnh bằng nhau.",
+            "constraint_violation")
+
+
 def polyhedron_vertices(solid):
     vertices = solid.get("vertices") or {}
     require(isinstance(vertices, dict) and len(vertices) >= 4, "Cần đủ đỉnh của khối đa diện.")
@@ -436,6 +457,8 @@ def compute(command, p, o, dim):
     if tool == "create_plane":
         _, _, n = planar_basis(p)
         return plane(p[0], n)
+    if tool == "create_plane_from_normal":
+        return plane(vector(command, "origin", dim), vector(command, "normal", dim))
     if tool in {"create_parallel_plane", "create_perpendicular_plane"}:
         origin, n = as_plane(o[0])
         if tool == "create_parallel_plane":
@@ -473,6 +496,20 @@ def compute(command, p, o, dim):
         else:
             apex = p[-1]
         return polyhedron("pyramid", base, [apex], (apex - base[0]) @ n)
+    if tool == "create_cube" and len(p) == 1:
+        require("length" in command, "Cần cạnh khi dựng lập phương từ một điểm neo.", "invalid_input")
+        length = command["length"]
+        normal = unit(vector(command, "normal", dim))
+        # Project the least aligned coordinate axis into the base plane.
+        axis = np.eye(3)[int(np.argmin(np.abs(normal)))]
+        u = unit(axis - (axis @ normal) * normal) * length
+        v = np.cross(normal, u)
+        a = p[0]
+        base = [a, a + u, a + u + v, a + v]
+        return polyhedron("cube", base, [q + length * normal for q in base], length)
+    if tool == "create_cube":
+        require(len(p) >= 3 and "length" not in command,
+                "Chọn một điểm neo kèm độ dài cạnh hoặc ba đến bốn đỉnh đáy đã có.", "invalid_input")
     if tool in {"create_prism", "create_cube", "create_cuboid"}:
         base = p
         if tool == "create_prism":
@@ -522,9 +559,14 @@ def compute(command, p, o, dim):
         return transform_object(command, p, o[0], dim)
     if tool in GRAPH_TOOLS:
         return graph(tool, command, o)
-    if tool == "mark_right_angle":
-        require(abs(angle(p[0] - p[1], p[2] - p[1]) - 90) <= EPS, "Góc được chọn không vuông.")
-        return {"kind": "angle", "points": [q.tolist() for q in p], "right_angle": True}
+    if tool in {"mark_angle", "mark_right_angle"}:
+        degrees = angle(p[0] - p[1], p[2] - p[1])
+        right = abs(degrees - 90) <= EPS
+        if tool == "mark_right_angle":
+            require(right, "Góc được chọn không vuông.")
+        else:
+            require(EPS < degrees < 180 - EPS, "Cần góc nằm giữa 0 và 180 độ.")
+        return {"kind": "angle", "angle_degrees": degrees, "right_angle": right}
     if tool == "mark_equal_segments":
         first, second = norm(p[1] - p[0]), norm(p[3] - p[2])
         require(min(first, second) > EPS and abs(first - second) <= EPS, "Hai đoạn phải có cùng độ dài dương.")

@@ -719,7 +719,7 @@ class ConstraintDispatcher:
         self.llm_checker = checker
 
     @staticmethod
-    def _required_point_names(constraint: dict[str, Any]) -> set[str]:
+    def _required_point_names(constraint: dict[str, Any], *, exact_ids=False) -> set[str]:
         """Return point identifiers required by supported constraint schemas."""
         fields = (
             "points", "line", "line_1", "line_2", "plane", "plane_1", "plane_2",
@@ -730,7 +730,7 @@ class ConstraintDispatcher:
         names: set[str] = set()
         def add(value: Any) -> None:
             if isinstance(value, str):
-                names.add(value.removeprefix("point_"))
+                names.add(value if exact_ids else value.removeprefix("point_"))
             elif isinstance(value, (list, tuple)):
                 for part in value:
                     add(part)
@@ -740,7 +740,7 @@ class ConstraintDispatcher:
         return names
 
     def validate(
-        self, constraint: dict[str, Any], coordinates: dict[str, Vector], *, allow_llm: bool = True,
+        self, constraint: dict[str, Any], coordinates: dict[str, Vector], *, allow_llm: bool = True, exact_ids=False,
     ) -> dict[str, Any]:
         if not isinstance(constraint, dict):
             return {
@@ -752,7 +752,7 @@ class ConstraintDispatcher:
         constraint_type = constraint.get("type")
         validator = self.validators.get(constraint_type)
         if validator is not None:
-            required = self._required_point_names(constraint)
+            required = self._required_point_names(constraint, exact_ids=exact_ids)
             missing = sorted(name for name in required if name not in coordinates)
             if missing:
                 return {

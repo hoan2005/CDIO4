@@ -6,15 +6,22 @@ from copy import deepcopy
 from threading import RLock
 from typing import Any, Dict, List, Optional
 
+from geometry_validator.dependency_graph import GeometryDependencyGraph
+from geometry_validator.mutation_constraints import constrained_points, enforce_mutation, point_mode
 from geometry_validator.geometry_model import build_geometry_model, object_points
 from geometry_validator.geometry_registry import (
-    NameManager, build_registry, constraint_refs, dependency_closure, referenced_ids,
-    related_objects, remap_geometry,
+    NameManager, build_registry, constraint_refs, referenced_ids, remap_geometry,
 )
 
 
 class CanvasRevisionError(ValueError):
     pass
+
+
+CANVAS_FIELDS = (
+    "canvas_objects", "geometry_model", "geometry_registry", "coordinate_control",
+    "constraints", "selected_object_ids", "problem_context", "focus_id",
+)
 
 
 class StateManager:
@@ -30,6 +37,7 @@ class StateManager:
     def __init__(self):
         self._states: Dict[str, dict] = {}
         self._lock = RLock()
+        self._history: dict[str, tuple[list[dict], list[dict]]] = {}
 
     # ==================================================
     # 1. TẠO STATE
@@ -77,25 +85,72 @@ class StateManager:
                 self._refresh_registry(state)
             return deepcopy(state)
 
-    @contextmanager
-    def canvas_transaction(self, conversation_id: str, expected_revision: int | None = None):
-        """Discard a group of canvas changes unless the caller commits it."""
+    def canvas_metadata(self, conversation_id, *, include_objects=False):
         with self._lock:
+            state = self._get_internal_state(conversation_id)
+            constrained = constrained_points(state)
+            result = {
+                "canvas_revision": state["canvas_revision"],
+                "point_modes": {key: point_mode(state, key, constrained)
+                                for key in state["geometry_registry"]["points"]},
+            }
+            if include_objects:
+                result["objects"] = deepcopy(list(state["canvas_objects"].values()))
+            return result
+
+    @contextmanager
+    def canvas_transaction(self, conversation_id: str, expected_revision: int | None = None, *, history=None, preview=False):
+        """Validate and journal one successful change across the Canvas entry points."""
+        with self._lock:
+            existed = conversation_id in self._states
             current = self._get_internal_state(conversation_id)
-            if expected_revision is not None and current.get("canvas_revision", 0) != expected_revision:
-                raise CanvasRevisionError("Canvas đã đổi trong lúc xử lý. Hãy gửi lại yêu cầu với hình hiện tại.")
+            if expected_revision is not None and current["canvas_revision"] != expected_revision:
+                if preview and not existed:
+                    self._states.pop(conversation_id)
+                raise CanvasRevisionError("Canvas đã đổi trong lúc xử lý. Hãy thử lại sau khi đồng bộ.")
             original = deepcopy(current)
             committed = False
+            undo, redo = ([], []) if preview else self._history.setdefault(conversation_id, ([], []))
+            source, destination = (undo, redo) if history == "undo" else (redo, undo)
 
             def commit():
                 nonlocal committed
+                if history is None:
+                    enforce_mutation(original, current)
                 committed = True
 
             try:
                 yield commit
-            finally:
-                if not committed:
+            except BaseException:
+                if preview and not existed:
+                    self._states.pop(conversation_id, None)
+                else:
                     self._states[conversation_id] = original
+                raise
+            if preview and not existed:
+                self._states.pop(conversation_id, None)
+            elif preview or not committed:
+                self._states[conversation_id] = original
+            elif current["canvas_revision"] != original["canvas_revision"]:
+                snapshot = {key: original[key] for key in CANVAS_FIELDS}
+                if history:
+                    source.pop()
+                    destination.append(snapshot)
+                else:
+                    undo.append(snapshot)
+                    del undo[:-40]
+                    redo.clear()
+
+    def restore_canvas_history(self, conversation_id, direction):
+        with self._lock:
+            current = self._get_internal_state(conversation_id)
+            undo, redo = self._history[conversation_id]
+            source = undo if direction == "undo" else redo
+            if source:
+                current.update(deepcopy(source[-1]))
+                self._canvas_changed(current)
+                if current["problem_context"]:
+                    current["problem_context"]["canvas_revision"] = current["canvas_revision"]
 
     def _get_internal_state(self, conversation_id: str) -> dict:
         """Chỉ gọi bên trong StateManager."""
@@ -222,6 +277,15 @@ class StateManager:
             self._canvas_changed(state)
             self._invalidate_constraints(state, {object_id})
 
+    def set_display_style(self, conversation_id, object_id, patch):
+        with self._lock:
+            state = self._get_internal_state(conversation_id)
+            obj = state["canvas_objects"][object_id]
+            style = {**obj.get("display_style", {}), **patch}
+            if style != obj.get("display_style", {}):
+                obj["display_style"] = style
+                self._canvas_changed(state)
+
     def get_dependent_object_ids(self, conversation_id: str, object_id: str) -> list[str]:
         """Return transitive objects constructed from points owned by object_id."""
         state = self.get_state(conversation_id)
@@ -231,22 +295,19 @@ class StateManager:
         if not isinstance(target, dict) and object_id not in registry["points"]:
             raise KeyError(f"Không tìm thấy object '{object_id}'")
 
-        refs = registry["objects"].get(object_id, {}).get("point_ids", {})
-        roots = {object_id}
-        roots.update(
-            point_id for point_id in refs.values()
-            if registry["points"].get(point_id, {}).get("object_ids") == [object_id]
-        )
-        removed = related_objects(registry, dependency_closure(registry["dependents"], roots))
-        roots.update(removed)
-        if target and target.get("geometry_command"):
-            roots.update(target.get("generated_point_ids", []))
-        for key, obj in objects.items():
-            if key != object_id and obj.get("geometry_command") and roots.intersection(obj.get("dependencies", [])):
-                removed.add(key)
-                roots.add(key)
-                roots.update(obj.get("generated_point_ids", []))
-        return [key for key in objects if key in removed and key != object_id]
+        graph = GeometryDependencyGraph(state)
+        dirty = {object_id}
+        pending = [object_id]
+        while pending:
+            key = pending.pop()
+            refs = registry["objects"].get(key, {}).get("point_ids", {})
+            owned = {ref for ref in refs.values()
+                     if registry["points"].get(ref, {}).get("object_ids") == [key]}
+            users = registry["points"].get(key, {}).get("object_ids", [])
+            affected = (graph.reverse[key] | owned | set(users)) - dirty
+            dirty.update(affected)
+            pending.extend(affected)
+        return [key for key in objects if key != object_id and key in dirty]
 
     @staticmethod
     def _refresh_registry(state):
@@ -396,6 +457,13 @@ class StateManager:
             self._canvas_changed(state)
 
             return deepcopy(removed)
+
+    def delete_geometry(self, conversation_id, object_id):
+        """Remove a geometry object and its dependents in the active transaction."""
+        with self._lock:
+            state = self._get_internal_state(conversation_id)
+            keys = [object_id, *self.get_dependent_object_ids(conversation_id, object_id)]
+            return {key: self.remove_object(conversation_id, key) for key in keys if key in state["canvas_objects"]}
 
     def clear_canvas(self, conversation_id: str) -> list[str]:
         """Remove every canvas object and reset geometry metadata for the conversation."""
@@ -673,6 +741,7 @@ class StateManager:
         with self._lock:
             if conversation_id in self._states:
                 del self._states[conversation_id]
+                self._history.pop(conversation_id, None)
                 return True
 
             return False

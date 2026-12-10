@@ -11,26 +11,43 @@ function renderToolbar({ tool, values, dimension = '2d', points = [] }) {
   })
 
   const submitted = []
+  const executed = []
+  let phase = {phase:'SELECT_INPUTS'}
   const messages = []
   const state = {
-    canvasMode: dimension, canvasObjects: [], isLoading: false,
+    canvasMode: dimension, canvasObjects: [], isLoading: false, canvasRevision: 4, conversationId:'testing',
     async runGeometryCommand(command) {
-      submitted.push(command)
+      executed.push(command)
       return { results: [{ value: 5, unit: 'length' }] }
     },
   }
-  const hookValues = [true, [tool], tool.name, 0, '']
+  const renderValues = () => [[tool], '', 0, phase, tool.name, 'Cơ bản', '', '', tool.point_range[0], [], [], [], '']
   const jsx = (type, props) => ({ type, props })
   const exports = {}
+  let hookIndex, hookValues
   const modules = {
-    react: { useState: () => [hookValues.shift(), message => messages.push(message)], useEffect: () => {} },
+    react: {
+      useState: () => {
+        const index = hookIndex++
+        return [hookValues[index], value => { if (index === 3) phase = value; if (index === 12) messages.push(value) }]
+      },
+      useRef: () => ({current:undefined}), useEffect: () => {},
+    },
     'react/jsx-runtime': { jsx, jsxs: jsx },
-    '@/services/chatService': {},
-    '@/store/useAppStore': { useAppStore: selector => selector(state) },
+    'lucide-react': {},
+    './geometryToolCatalog': { groups2D: [], groups3D: [], ToolIcon: () => null, toolGroup: () => 'Cơ bản' },
+    '@/services/chatService': {chatService: {async runGeometryCommand(conversation, command, revision, preview) {
+      assert.equal(conversation, 'testing')
+      assert.equal(revision, 4)
+      assert.equal(preview, true)
+      submitted.push(command)
+      return {results: [{value:5,unit:'length'}]}
+    }}},
+    '@/store/useAppStore': { useAppStore: Object.assign(selector => selector(state), {getState: () => state}) },
     '@/utils/canvasPointTargets': { getCanvasPointTargets: () => points },
   }
   vm.runInNewContext(outputText, {
-    exports, require: name => modules[name],
+    exports, AbortController, require: name => modules[name],
     FormData: class {
       get(name) { return values[name]?.[0] ?? null }
       getAll(name) { return values[name] ?? [] }
@@ -48,9 +65,26 @@ function renderToolbar({ tool, values, dimension = '2d', points = [] }) {
     }
   }
 
-  const form = find(exports.default(), 'form')
+  const render = () => {
+    hookIndex = 0
+    hookValues = renderValues()
+    return exports.default({shown:true})
+  }
+  const form = find(render(), 'form')
+  function confirm() {
+    const buttons = []
+    function collect(node) {
+      if (!node) return
+      if (Array.isArray(node)) return node.forEach(collect)
+      if (node.type === 'button' && node.props.className === 'vm-primary' && node.props.onClick) buttons.push(node)
+      collect(node.props?.children)
+    }
+    collect(render())
+    assert.equal(buttons.length,1)
+    return buttons[0].props.onClick()
+  }
   return {
-    submitted, messages,
+    submitted, messages, executed, confirm,
     submit: () => form.props.onSubmit({ preventDefault() {}, currentTarget: {} }),
   }
 }
@@ -72,6 +106,9 @@ test('toolbar sends ordered IDs for a measurement without sending chat text', as
   assert.deepEqual(JSON.parse(JSON.stringify(toolbar.submitted)), [
     { tool: 'measure_distance', dimension: '2d', points: ['pt_second', 'pt_first'] },
   ])
+  assert.equal(toolbar.executed.length, 0)
+  await toolbar.confirm()
+  assert.deepEqual(toolbar.executed, toolbar.submitted)
   assert.equal(toolbar.messages.at(-1), '5 đv')
 })
 

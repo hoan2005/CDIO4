@@ -115,6 +115,7 @@ export interface PlaneObject extends ObjectStyle {
   label?: string
   coordinates?: { origin?: number[]; normal?: number[] }
   origin?: number[]
+  normal?: number[]
 }
 export interface FunctionObject extends ObjectStyle {
   id: string
@@ -257,10 +258,13 @@ export interface MeasurementLabel {
 }
 
 export type CanvasObject = {
+  display_style?: { color?: string; stroke_width?: number; opacity?: number; label_visible?: boolean }
+  dependencies?: string[]
   measurement_labels?: MeasurementLabel[]
   point_ids?: Record<string, string>
   group_ids?: string[]
   hidden?: boolean
+  geometry_command?: { tool: string; auxiliary?: boolean; points?: string[]; objects?: string[]; show_extension?: boolean }
 } & (
   | FunctionObject
   | AreaBetweenObject
@@ -284,12 +288,12 @@ export type CanvasObject = {
   | PointObject
   | (ObjectStyle & { id: string; kind: 'paths' | 'space_circle'; dimension: '2d' | '3d'; label?: string; paths: number[][][] }))
 
-export type GeometryCommand = { tool: string; dimension: '2d' | '3d'; [field: string]: unknown }
+export type GeometryCommand = { tool: string; dimension?: '2d' | '3d'; [field: string]: unknown }
 
 export interface GeometryField {
-  type?: 'array' | 'number' | 'integer' | 'string' | 'boolean'
+  type?: 'null' | 'array' | 'number' | 'integer' | 'string' | 'boolean'
   default?: string | number | boolean
-  enum?: string[]
+  enum?: Array<string | number>
   anyOf?: GeometryField[]
 }
 
@@ -305,10 +309,16 @@ export interface GeometryTool {
   input_schema: { properties: Record<string, GeometryField>; required: string[] }
 }
 
-export interface GeometryResult {
-  canvas: CanvasDelta
-  results: Array<{ value?: number; unit?: string }>
+export type PointMode = 'free' | 'fixed' | 'constrained' | 'derived' | 'on_object'
+
+export interface CanvasRevision {
   canvas_revision: number
+  point_modes: Record<string, PointMode>
+}
+
+export interface GeometryResult extends CanvasRevision {
+  canvas: CanvasDelta
+  results: Array<{ object_id?: string; value?: number; unit?: string }>
 }
 
 
@@ -380,6 +390,12 @@ export interface Message {
   llm_models?: LLMModel[]
   answer_validation?: AnswerValidation
   verified_geometry?: string[]
+  canvasContext?: {
+    revision: number
+    references: Array<{id: string; label: string}>
+    fingerprints: Record<string, string>
+    steps: Array<{id: string; label: string}>
+  }
   attachments?: ChatAttachments
 }
 
@@ -395,7 +411,7 @@ export interface ChatRequest {
   selected_object_ids?: string[]
 }
 
-export interface ChatResponse {
+export interface ChatResponse extends Partial<CanvasRevision> {
   conversation_id: string
   message: Message
   canvas: CanvasDelta
@@ -443,6 +459,8 @@ export interface AppState {
   conversationId: string | null
   messages: Message[]
   canvasObjects: CanvasObjectWithMeta[]
+  canvasRevision: number
+  pointModes: Record<string, PointMode>
   isLoading: boolean
   sidebarOpen: boolean
   canvasMode: '2d' | '3d'
@@ -450,10 +468,16 @@ export interface AppState {
   // Trạng thái chọn đối tượng
   selectedObject: CanvasObjectSelection
   setSelectedObject: (selection: CanvasObjectSelection) => void
+  selectionIds: string[]
+  selectCanvasObjects: (ids: string[], additive?: boolean) => void
+  attachedObjectIds: string[] | null
+  setAttachedObjectIds: (ids: string[]) => void
+  highlightIds: string[]
+  highlightCanvasObjects: (ids: string[]) => void
 
   sendMessage: (text: string, attachments?: ChatAttachments, responseMode?: ResponseMode) => Promise<void>
   connectCanvasPoints: (startPoint: string, endPoint: string) => Promise<void>
-  runGeometryCommand: (command: GeometryCommand) => Promise<GeometryResult>
+  runGeometryCommand: (command: GeometryCommand, expectedRevision?: number) => Promise<GeometryResult>
   applyCanvasDelta: (delta: CanvasDelta) => void
   addCanvasObjects: (objects: CanvasObject[]) => void
   updateCanvasObjects: (objects: CanvasObject[]) => void
@@ -461,11 +485,11 @@ export interface AppState {
   toggleObject: (id: string) => void
 
   // Gửi request xóa lên Backend
-  removeObject: (id: string, message?: string) => Promise<void>
+  removeObject: (id: string) => Promise<void>
   
   clearCanvas: () => Promise<void>
   deleteConversation: () => Promise<void>
-  updatePoint: (id: string, x: number, y: number) => void
+  updatePoint: (id: string, x: number, y: number) => Promise<void>
   toggleSidebar: () => void
   setCanvasMode: (mode: '2d' | '3d') => void
 }

@@ -1,477 +1,140 @@
-import { useState } from 'react'
-import {
-  useAppStore,
-} from '@/store/useAppStore'
-
+import { useEffect, useState } from 'react'
+import { Axis3D, Box, Focus, Grid2X2, Layers, Maximize2, Minimize2, PanelTopClose, Redo2, RotateCcw, Shapes, Undo2 } from 'lucide-react'
+import { useAppStore } from '@/store/useAppStore'
+import type { GeometryCommand } from '@/types'
 import Canvas2D from './Canvas2D'
 import Canvas3D from './Canvas3D'
-import GeometryToolbar from './GeometryToolbar'
+import CanvasInspector from './CanvasInspector'
+import GeometryToolbar, { type ToolCanvasInteraction } from './GeometryToolbar'
 
-
-// ============================================================
-// CANVAS PANEL
-// GIAO DIỆN MINH HỌA TOÁN HỌC
-// Logic giữ nguyên
-// ============================================================
-
-export default function CanvasPanel({ onHideCanvas }: { onHideCanvas: () => void }) {
-  const [showAxes2D, setShowAxes2D] = useState(true)
-  const [showAxes, setShowAxes] = useState(true)
-  const [showGrid, setShowGrid] = useState(true)
-
-  // ==========================================================
-  // LẤY STATE TỪ ZUSTAND
-  // ==========================================================
-
-  const canvasObjects =
-    useAppStore(
-      state =>
-        state.canvasObjects
-    )
-
-  const canvasMode =
-    useAppStore(
-      state =>
-        state.canvasMode
-    )
-
-  const setCanvasMode =
-    useAppStore(
-      state =>
-        state.setCanvasMode
-    )
-
-  const sendMessage =
-    useAppStore(
-      state =>
-        state.sendMessage
-    )
-
-  const connectCanvasPoints =
-    useAppStore(
-      state =>
-        state.connectCanvasPoints
-    )
-
-  const selectedObjectId = useAppStore(state => state.selectedObject.id)
-  const setSelectedObject = useAppStore(state => state.setSelectedObject)
-  const selectObject = (id: string | null, x?: number, y?: number) => {
-    setSelectedObject({ id, x: x ?? null, y: y ?? null })
+export default function CanvasPanel({ onHideCanvas, full, onFull }: {
+  onHideCanvas: () => void; full: boolean; onFull: () => void
+}) {
+  const [toolsOpen, setToolsOpen] = useState(() => window.innerWidth > 680)
+  const [inspectorOpen, setInspectorOpen] = useState(() => window.innerWidth > 1120)
+  const [pointerMode, setPointerMode] = useState<'select' | 'pan'>('pan')
+  const [axes2D, setAxes2D] = useState(false)
+  const [axes3D, setAxes3D] = useState(true)
+  const [grid2D, setGrid2D] = useState(false)
+  const [grid3D, setGrid3D] = useState(true)
+  const [viewAction, setViewAction] = useState<{kind:'fit' | 'reset'; token:number}>()
+  const [action, setAction] = useState<ToolCanvasInteraction | null>(null)
+  const [error, setError] = useState('')
+  const objects = useAppStore(state => state.canvasObjects)
+  const mode = useAppStore(state => state.canvasMode)
+  const setMode = useAppStore(state => state.setCanvasMode)
+  const run = useAppStore(state => state.runGeometryCommand)
+  const busy = useAppStore(state => state.isLoading)
+  const ids = useAppStore(state => state.selectionIds)
+  const highlight = useAppStore(state => state.highlightIds)
+  const select = useAppStore(state => state.selectCanvasObjects)
+  const primary = useAppStore(state => state.selectedObject.id)
+  const connect = useAppStore(state => state.connectCanvasPoints)
+  const plot = objects.some(item => item.visible && item.object.dimension === '2d' && ['function','histogram','area_between'].includes(item.object.kind))
+  const [plotAxes, setPlotAxes] = useState<boolean | null>(null)
+  const [plotGrid, setPlotGrid] = useState<boolean | null>(null)
+  const [savedPanels, savePanels] = useState<{tools:boolean; inspector:boolean} | null>(null)
+  useEffect(() => {
+    if (full && !savedPanels) {
+      savePanels({tools:toolsOpen,inspector:inspectorOpen})
+      setToolsOpen(false)
+      setInspectorOpen(false)
+    } else if (!full && savedPanels) {
+      setToolsOpen(savedPanels.tools)
+      setInspectorOpen(savedPanels.inspector)
+      savePanels(null)
+    }
+  }, [full, savedPanels])
+  const togglePanels = (panel: 'tools' | 'inspector') => {
+    const overlay = window.innerWidth <= 1120
+    if (panel === 'tools') {
+      setToolsOpen(!toolsOpen)
+      if (!toolsOpen && overlay) setInspectorOpen(false)
+    } else {
+      setInspectorOpen(!inspectorOpen)
+      if (!inspectorOpen && overlay) setToolsOpen(false)
+    }
   }
+  const mutate = (command: GeometryCommand) => {
+    setError('')
+    void run(command).catch(error => setError(error.message))
+  }
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || busy || (event.target as HTMLElement)?.closest('input,textarea,select,[contenteditable]')) return
+      if ((event.ctrlKey || event.metaKey) && ['z','y'].includes(event.key.toLowerCase())) {
+        event.preventDefault()
+        mutate({tool:event.shiftKey || event.key.toLowerCase() === 'y' ? 'redo' : 'undo'})
+      } else if (event.key === 'Delete' && primary && !action && (event.target as HTMLElement)?.closest('.vm-geometry')) {
+        event.preventDefault()
+        mutate({tool:'delete_object', target_id:primary})
+      } else if (event.key === 'Escape' && full && !action) onFull()
+    }
+    window.addEventListener('keydown', keydown)
+    return () => window.removeEventListener('keydown', keydown)
+  }, [busy, full, action, onFull, primary])
 
-  // ==========================================================
-  // RENDER
-  // ==========================================================
+  const pick = (id: string | null, additive = false) => {
+    if (action) {
+      if (id) action.pick(id)
+      return
+    }
+    select(id ? [id] : [], additive)
+  }
+  const view = (kind: 'fit' | 'reset') => setViewAction(previous => ({kind, token:(previous?.token ?? 0) + 1}))
+  const scene = {
+    objects,
+    selectedObjectId: primary,
+    selectionIds: [...new Set([...ids, ...highlight, ...(action?.inputIds ?? [])])],
+    onObjectSelect: (id: string | null, _x?: number, _y?: number, additive?: boolean) => pick(id, additive),
+    onSelectArea: select,
+    onConnectPoints: connect,
+    interaction: action,
+    pointerMode,
+    viewAction,
+  }
+  const button = (title: string, Icon: typeof Shapes, onClick: () => void, pressed?: boolean, disabled?: boolean) =>
+    <button className="vm-icon" type="button" title={title} aria-label={title} aria-pressed={pressed}
+      disabled={disabled} onClick={onClick}><Icon /></button>
 
-  return (
-
-    <div
-      style={{
-        width: '100%',
-        height: '100%',
-        display: 'flex',
-        flexDirection: 'column',
-        background: '#f8fafc',
-        color: '#1e293b',
-        overflow: 'hidden',
-      }}
-    >
-
-      {/* ====================================================
-          HEADER
-      ===================================================== */}
-
-      <div
-        style={{
-          display: canvasMode === '2d' ? 'none' : 'flex',
-          height: '64px',
-          flexShrink: 0,
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '0 20px',
-          background: '#ffffff',
-          borderBottom: '1px solid #e2e8f0',
-          boxShadow: '0 1px 3px rgba(15, 23, 42, 0.05)',
-        }}
-      >
-
-        {/* Tiêu đề */}
-
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '12px',
-          }}
-        >
-
-          <div
-            style={{
-              width: '38px',
-              height: '38px',
-              borderRadius: '10px',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              background: '#eff6ff',
-              color: '#2563eb',
-              fontSize: '20px',
-              fontWeight: 700,
-            }}
-          >
-            ∑
-          </div>
-
-          <div>
-
-            <div
-              style={{
-                fontSize: '16px',
-                fontWeight: 700,
-                lineHeight: 1.2,
-                color: '#0f172a',
-              }}
-            >
-              Bảng minh họa Toán học
-            </div>
-
-            <div
-              style={{
-                marginTop: '3px',
-                fontSize: '12px',
-                color: '#64748b',
-              }}
-            >
-              Không gian trực quan hóa hình học và đồ thị
-            </div>
-
-          </div>
-
-        </div>
-
-
-        {/* Trạng thái */}
-
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '7px 12px',
-            borderRadius: '999px',
-            background: '#f8fafc',
-            border: '1px solid #e2e8f0',
-            fontSize: '12px',
-            color: '#475569',
-          }}
-        >
-
-          <span
-            style={{
-              width: '7px',
-              height: '7px',
-              borderRadius: '50%',
-              background: '#22c55e',
-            }}
-          />
-
-          Sẵn sàng minh họa
-
-        </div>
-
+  return <div className="vm-geometry">
+    <div className="vm-canvas-bar">
+      <div className="vm-mode" aria-label="Chế độ hình học">
+        <button disabled={busy} aria-pressed={mode === '2d'} onClick={() => setMode('2d')}>2D</button>
+        <button disabled={busy} aria-pressed={mode === '3d'} onClick={() => setMode('3d')}>3D</button>
       </div>
-
-
-      {/* ====================================================
-          TOOLBAR
-      ===================================================== */}
-
-      <div
-        style={{
-          position: canvasMode === '2d' ? 'absolute' : 'relative',
-          top: canvasMode === '2d' ? '12px' : undefined,
-          left: canvasMode === '2d' ? '12px' : undefined,
-          right: canvasMode === '2d' ? '12px' : undefined,
-          zIndex: canvasMode === '2d' ? 20 : undefined,
-          minHeight: '58px',
-          flexShrink: 0,
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '8px 20px',
-          background: canvasMode === '2d' ? 'transparent' : '#ffffff',
-          borderBottom: canvasMode === '2d' ? 'none' : '1px solid #e2e8f0',
-          pointerEvents: canvasMode === '2d' ? 'none' : undefined,
-        }}
-      >
-
-        {/* Nhãn chế độ */}
-
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '10px',
-          }}
-        >
-
-          <span
-            style={{
-              fontSize: '13px',
-              fontWeight: 600,
-              color: '#475569',
-            }}
-          >
-            Chế độ minh họa
-          </span>
-
-
-          {/* ==================================================
-              MODE SWITCH
-          ================================================== */}
-
-          <div
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '4px',
-              padding: '4px',
-              borderRadius: '10px',
-              background: '#f1f5f9',
-              border: '1px solid #e2e8f0',
-              boxShadow: canvasMode === '2d' ? '0 2px 8px rgba(15, 23, 42, 0.08)' : undefined,
-              pointerEvents: 'auto',
-            }}
-          >
-
-            {/* 2D */}
-
-            <button
-              onClick={() =>
-                setCanvasMode('2d')
-              }
-
-              style={{
-                border: 'none',
-                cursor: 'pointer',
-                padding: '8px 16px',
-                borderRadius: '7px',
-                background:
-                  canvasMode === '2d'
-                    ? '#2563eb'
-                    : 'transparent',
-                color:
-                  canvasMode === '2d'
-                    ? '#ffffff'
-                    : '#64748b',
-                fontSize: '13px',
-                fontWeight:
-                  canvasMode === '2d'
-                    ? 700
-                    : 500,
-                transition: 'all 0.2s ease',
-              }}
-            >
-              2D
-            </button>
-
-
-            {/* 3D */}
-
-            <button
-              onClick={() =>
-                setCanvasMode('3d')
-              }
-
-              style={{
-                border: 'none',
-                cursor: 'pointer',
-                padding: '8px 16px',
-                borderRadius: '7px',
-                background:
-                  canvasMode === '3d'
-                    ? '#2563eb'
-                    : 'transparent',
-                color:
-                  canvasMode === '3d'
-                    ? '#ffffff'
-                    : '#64748b',
-                fontSize: '13px',
-                fontWeight:
-                  canvasMode === '3d'
-                    ? 700
-                    : 500,
-                transition: 'all 0.2s ease',
-              }}
-            >
-              3D
-            </button>
-
-          </div>
-
-        </div>
-
-
-        {/* Mô tả chế độ hiện tại */}
-
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, pointerEvents: 'auto' }}>
-          <GeometryToolbar />
-          {(canvasMode === '2d' ? [
-            { label: 'Trục tọa độ', visible: showAxes2D, toggle: () => setShowAxes2D(value => !value) },
-          ] : [
-            { label: 'Hệ trục', visible: showAxes, toggle: () => setShowAxes(value => !value) },
-            { label: 'Lưới', visible: showGrid, toggle: () => setShowGrid(value => !value) },
-          ]).map(({ label, visible, toggle }) => (
-            <button key={label} type="button" aria-pressed={visible} onClick={toggle}
-              style={{
-                padding: '7px 10px', borderRadius: 8, cursor: 'pointer', whiteSpace: 'nowrap',
-                border: `1px solid ${visible ? '#BFDBFE' : '#E2E8F0'}`,
-                background: visible ? '#EFF6FF' : '#FFFFFF',
-                color: visible ? '#1D4ED8' : '#475569',
-                fontSize: 12, fontWeight: 600,
-              }}>
-              {label}
-            </button>
-          ))}
-          {canvasMode === '2d' && (
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 8,
-                padding: '7px 12px',
-                borderRadius: '999px',
-                background: 'rgba(255,255,255,0.96)',
-                border: '1px solid #e2e8f0',
-                boxShadow: '0 2px 8px rgba(15, 23, 42, 0.08)',
-                fontSize: '12px',
-                color: '#475569',
-              }}
-            >
-              <span style={{ width: 7, height: 7, borderRadius: '50%', background: '#22c55e' }} />
-              Sẵn sàng minh họa
-            </div>
-          )}
-          <button
-            type="button"
-            onClick={onHideCanvas}
-            style={{
-              padding: '8px 12px',
-              borderRadius: 9,
-              border: '1px solid #e2e8f0',
-              background: '#ffffff',
-              color: '#475569',
-              boxShadow: '0 2px 8px rgba(15, 23, 42, 0.08)',
-              fontSize: 12,
-              fontWeight: 600,
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            Ẩn minh họa
-          </button>
-        </div>
-
+      <div className="vm-bar-group">
+        {button('Công cụ hình học', Shapes, () => togglePanels('tools'), toolsOpen)}
+        {button('Đối tượng và thuộc tính', Layers, () => togglePanels('inspector'), inspectorOpen)}
       </div>
-
-
-      {/* ====================================================
-          CANVAS AREA
-      ===================================================== */}
-
-      <div
-        style={{
-          flex: 1,
-          minHeight: 0,
-          position: 'relative',
-          padding: canvasMode === '2d' ? 0 : '16px',
-          background: canvasMode === '2d' ? '#F8FAFC' : '#f1f5f9',
-          overflow: 'hidden',
-        }}
-      >
-
-        <div
-          style={{
-            width: '100%',
-            height: '100%',
-            position: 'relative',
-            overflow: 'hidden',
-            borderRadius: canvasMode === '2d' ? 0 : '14px',
-            background: '#ffffff',
-            border: canvasMode === '2d' ? 'none' : '1px solid #e2e8f0',
-            boxShadow: canvasMode === '2d' ? 'none' : '0 4px 12px rgba(15, 23, 42, 0.06)',
-          }}
-        >
-
-          {/* ==================================================
-              CANVAS
-          ================================================== */}
-
-          {canvasMode === '2d' ? (
-
-            <Canvas2D
-              showAxes={showAxes2D}
-              objects={
-                canvasObjects
-              }
-              selectedObjectId={selectedObjectId}
-              onObjectSelect={selectObject}
-              onSendMessage={sendMessage}
-              onConnectPoints={connectCanvasPoints}
-            />
-
-          ) : (
-
-            <Canvas3D
-              objects={
-                canvasObjects
-              }
-              onSwitchTo2D={() => setCanvasMode('2d')}
-              showAxes={showAxes}
-              showGrid={showGrid}
-              selectedObjectId={selectedObjectId}
-              onObjectSelect={selectObject}
-              onSendMessage={sendMessage}
-              onConnectPoints={connectCanvasPoints}
-            />
-
-          )}
-
-        </div>
-
+      <div className="vm-bar-group">
+        {button('Hoàn tác', Undo2, () => mutate({tool:'undo'}), undefined, busy)}
+        {button('Làm lại', Redo2, () => mutate({tool:'redo'}), undefined, busy)}
       </div>
-
-
-      {/* ====================================================
-          FOOTER
-      ===================================================== */}
-
-      <div
-        style={{
-          display: canvasMode === '2d' ? 'none' : 'flex',
-          height: '34px',
-          flexShrink: 0,
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          padding: '0 20px',
-          background: '#ffffff',
-          borderTop: '1px solid #e2e8f0',
-          fontSize: '11px',
-          color: '#94a3b8',
-        }}
-      >
-
-        <span>
-          Math Visualization
-        </span>
-
-        <span>
-          {canvasObjects?.length ?? 0} đối tượng
-        </span>
-
+      <div className="vm-bar-group vm-view-options">
+        {button('Trục tọa độ', Axis3D, () => mode === '3d' ? setAxes3D(!axes3D) : plot ? setPlotAxes(!(plotAxes ?? true)) : setAxes2D(!axes2D),
+          mode === '3d' ? axes3D : plot ? plotAxes ?? true : axes2D)}
+        {button(mode === '3d' ? 'Mặt phẳng tham chiếu Oxy' : 'Lưới tọa độ', Grid2X2,
+          () => mode === '3d' ? setGrid3D(!grid3D) : plot ? setPlotGrid(!(plotGrid ?? true)) : setGrid2D(!grid2D),
+          mode === '3d' ? grid3D : plot ? plotGrid ?? true : grid2D)}
+        {button('Khung vừa hình', Focus, () => view('fit'))}
+        {button('Đặt lại góc nhìn', RotateCcw, () => view('reset'))}
       </div>
-
+      <div className="vm-bar-group vm-bar-end">
+        {button(full ? 'Thoát toàn màn hình' : 'Canvas toàn màn hình', full ? Minimize2 : Maximize2, onFull, full)}
+        {button('Thu Canvas', PanelTopClose, onHideCanvas)}
+      </div>
     </div>
-
-  )
+    <div className="vm-canvas-work">
+      <GeometryToolbar shown={toolsOpen} mode={pointerMode} onMode={setPointerMode} onInteraction={setAction} onClose={() => setToolsOpen(false)} />
+      <section className="vm-scene" tabIndex={0} aria-label={`Canvas ${mode.toUpperCase()}`}>
+        <div className="vm-scene-tag"><Box />{mode === '2d' ? 'Mặt phẳng' : 'Không gian'}</div>
+        {mode === '2d'
+          ? <Canvas2D {...scene} onFit={() => view('fit')} showAxes={plot ? plotAxes ?? true : axes2D} showGrid={plot ? plotGrid ?? true : grid2D}/>
+          : <Canvas3D {...scene} onSwitchTo2D={() => setMode('2d')} showAxes={axes3D} showGrid={grid3D}/>}
+        {error && <button className="vm-scene-error" type="button" role="alert" onClick={() => setError('')}>{error} ×</button>}
+      </section>
+      {inspectorOpen && <CanvasInspector run={mutate} onClose={() => setInspectorOpen(false)} onPick={pick} />}
+    </div>
+  </div>
 }

@@ -1,3 +1,5 @@
+import { Paperclip, X } from 'lucide-react'
+import { objectName } from '@/utils/canvasChatContext'
 import { useEffect, useRef, useState } from 'react'
 import { useAppStore } from '@/store/useAppStore'
 import type { ResponseMode } from '@/types'
@@ -35,6 +37,13 @@ export default function ChatInput() {
 
   const isLoading =
     useAppStore(state => state.isLoading)
+
+  const canvas = useAppStore(state => state.canvasObjects)
+  const selected = useAppStore(state => state.selectionIds)
+  const explicitScope = useAppStore(state => state.attachedObjectIds)
+  const attached = explicitScope ?? []
+  const setAttached = useAppStore(state => state.setAttachedObjectIds)
+  const scope = explicitScope ?? selected
 
   const canSend = !isLoading && recordingState === 'idle' && Boolean(text.trim() || image || audio)
 
@@ -174,6 +183,17 @@ export default function ChatInput() {
       }}
     >
 
+      {(scope.length > 0 || selected.length > 0) && <div className="vm-chat-context" aria-label="Hình áp dụng">
+        <div className="vm-chips">{scope.flatMap(id => {
+          const item = canvas.find(candidate => candidate.id === id)
+          return item ? [<span className="vm-chip" key={id}>{objectName(item)}
+            {attached.includes(id) && <button type="button" title="Gỡ đính kèm" aria-label={`Gỡ ${objectName(item)}`}
+              onClick={() => setAttached(attached.filter(value => value !== id))}><X /></button>}
+          </span>] : []
+        })}</div>
+        {selected.some(id => !attached.includes(id)) && <button type="button" className="vm-outline"
+          onClick={() => setAttached([...attached,...selected])}><Paperclip /> Đính kèm hình đã chọn</button>}
+      </div>}
       <div
         style={{
           display: 'flex',

@@ -32,8 +32,9 @@ from orchestrator.llm_client import (
 from orchestrator.orchestrator import PlanValidationError, create_plan, is_multiple_choice, resolve_answer_context, resolve_plan_references
 from orchestrator.geometry_bindings import prepare_geometry, restore_geometry
 from orchestrator.problem_context import (
-    ContextError, ProblemContext, folded, named_triangle_references, plan_canvas_command, plan_recent_base_midpoint,
-    point_candidates, retrieve_context, scoped_context,
+    ContextError, ProblemContext, canvas_coordinate_reference, folded, named_triangle_references,
+    plan_canvas_command, plan_recent_base_midpoint, point_candidates, resolve_canvas_point, retrieve_context,
+    scoped_context, segment_length_edit,
 )
 from geometry_validator.geometry_registry import NameManager, measure_canvas_object, new_id, new_point_collision, remap_geometry
 from geometry_validator.geometry_commands import (
@@ -546,12 +547,13 @@ def _empty_canvas() -> Dict[str, list]:
 def _new_response(conversation_id: str, content: str, canvas: Optional[dict] = None,
                   success: bool = True, errors: Optional[list] = None,
                   validation: Optional[list] = None,
-                  answer_validation: Optional[dict] = None) -> Dict[str, Any]:
+                  answer_validation: Optional[dict] = None, canvas_metadata=None) -> Dict[str, Any]:
     verified_geometry = list(dict.fromkeys(
         label for report in (validation or []) for label in report.get("verified_constraints", [])
     ))
     return {
         "conversation_id": conversation_id,
+        **(canvas_metadata or {}),
         "success": success,
         "message": {
             "id": f"msg_{uuid.uuid4().hex[:8]}",
@@ -565,6 +567,17 @@ def _new_response(conversation_id: str, content: str, canvas: Optional[dict] = N
         "errors": errors or [],
         "validation": validation or [],
     }
+
+
+def _geometry_error_response(conversation_id, error, *, stage, tool=None):
+    detail = error.detail()
+    location = f" Lệnh #{error.index + 1}" if error.index is not None else ""
+    if tool:
+        location += f" (`{tool}`)"
+    return _new_response(
+        conversation_id, f"Lỗi {stage}{location} [`{error.code}`]. {error}",
+        success=False, errors=[{"stage": stage, **detail}],
+    )
 
 
 def _is_canvas_delete_request(message: str) -> bool:
@@ -684,12 +697,16 @@ def connect_canvas_points(
         [{"tool": "create_segment", "points": endpoints, "auxiliary": True}],
         state["canvas_revision"],
     )
-    return result["canvas"]["add"][0]
+    return {**result["canvas"]["add"][0], "canvas_revision": result["canvas_revision"],
+            "point_modes": result["point_modes"]}
 
 
 def clear_canvas(conversation_id: str = DEFAULT_CONVERSATION_ID) -> Dict[str, Any]:
     conversation_id = conversation_id or DEFAULT_CONVERSATION_ID
-    removed_ids = state_manager.clear_canvas(conversation_id)
+    with state_manager.canvas_transaction(conversation_id) as commit:
+        removed_ids = state_manager.clear_canvas(conversation_id)
+        commit()
+        metadata = state_manager.canvas_metadata(conversation_id)
     answer = (
         "Đã xóa tất cả đối tượng trên canvas."
         if removed_ids
@@ -703,7 +720,7 @@ def clear_canvas(conversation_id: str = DEFAULT_CONVERSATION_ID) -> Dict[str, An
     return _new_response(
         conversation_id,
         answer,
-        canvas={"add": [], "update": [], "remove": removed_ids},
+        canvas={"add": [], "update": [], "remove": removed_ids}, canvas_metadata=metadata,
     )
 
 
@@ -1825,11 +1842,12 @@ def _run_object_intents(tasks, question, conversation_id, context):
             context = scoped_context(snapshot, ProblemContext(**context))["problem_context"]
             state_manager.set_problem_context(conversation_id, context)
             commit()
+            metadata = state_manager.canvas_metadata(conversation_id)
     except (ValueError, KeyError) as exc:
         return _new_response(conversation_id, str(exc), success=False)
     content = "\n".join(contents)
     state_manager.add_turn(conversation_id, question, content)
-    response = _new_response(conversation_id, content, canvas=canvas)
+    response = _new_response(conversation_id, content, canvas=canvas, canvas_metadata=metadata)
     if selection is not None:
         response["selected_object_ids"] = selection
     return response
@@ -1845,6 +1863,61 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
 
     # 1. State hiện tại
     state = state_manager.get_state(conversation_id)
+    operation = folded(current_question).strip().rstrip(".!")
+    if operation == "/canvas":
+        count = len(state["canvas_objects"])
+        return _new_response(conversation_id, f"Đã in {count} đối tượng Canvas ra terminal backend.")
+
+    if reference := canvas_coordinate_reference(current_question):
+        try:
+            point_id = resolve_canvas_point(reference, state, selected_object_ids)
+        except ContextError as exc:
+            return _new_response(conversation_id, str(exc), success=False)
+        point = state["geometry_registry"]["points"][point_id]
+        coordinates = ", ".join(str(value or 0).removesuffix(".0") for value in point["coordinates"])
+        return _new_response(
+            conversation_id, f"Tọa độ hiện tại của điểm {point['label']} trên Canvas là ({coordinates}).",
+        )
+
+    history = {"hoan tac": "undo", "undo": "undo", "lam lai": "redo", "redo": "redo"}
+    mutation = {"tool": history[operation]} if operation in history else None
+    if mutation is None:
+        try:
+            mutation = segment_length_edit(current_question, state, selected_object_ids)
+        except ContextError as exc:
+            return _new_response(conversation_id, str(exc), success=False)
+    if match := re.fullmatch(
+        r"(?:(?:hãy|hay) )?(?:dời|doi|di chuyển|di chuyen|kéo|keo) (?:(?:điểm|diem) )?"
+        r"([^\s]+) (?:đến|den|tới|toi|sang) \(\s*([^()]+)\s*\)",
+        current_question.strip().rstrip(".!"), re.I,
+    ):
+        label, values = match.groups()
+        # A simple move is routed without a planner only for a complete coordinate tuple.
+        parts = re.split(r"[,;]", values)
+        if len(parts) in (2, 3) and all(re.fullmatch(r"\s*[+-]?(?:\d+(?:\.\d*)?|\.\d+)\s*", p) for p in parts):
+            try:
+                point_id = resolve_canvas_point(label, state, selected_object_ids)
+            except ContextError as exc:
+                return _new_response(conversation_id, str(exc), success=False)
+            mutation = {"tool": "move_point", "points": [point_id], "coordinates": list(map(float, parts))}
+    if mutation:
+        try:
+            result = run_geometry_commands(state_manager, conversation_id, [mutation], state["canvas_revision"])
+        except GeometryCommandError as exc:
+            return _geometry_error_response(conversation_id, exc, stage="cập nhật Canvas", tool=mutation["tool"])
+        if mutation["tool"] == "move_point":
+            message = "Đã cập nhật vị trí điểm trên Canvas." if result["canvas"]["update"] else "Điểm giữ nguyên vị trí."
+        elif mutation["tool"] == "set_segment_length":
+            target_id = mutation["target_id"]
+            label = state["canvas_objects"][target_id].get("label") or target_id
+            message = f"Đã cập nhật đoạn {label} thành độ dài {mutation['length']:g}."
+        else:
+            changed = any(result["canvas"].values())
+            message = "Đã cập nhật lịch sử Canvas." if changed else "Không có thay đổi hình học để áp dụng."
+        state_manager.add_turn(conversation_id, current_question, message)
+        return _new_response(conversation_id, message, canvas=result["canvas"], canvas_metadata={
+            key: result[key] for key in ("canvas_revision", "point_modes")
+        })
     if selected_object_ids is not None:
         state["selected_object_ids"] = [key for key in selected_object_ids if key in state["canvas_objects"]]
     try:
@@ -1880,7 +1953,7 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
             or create_plan(current_question, state, llm_client)
         )
         plan = resolve_plan_references(plan, current_question, state)
-        if not plan.get("ambiguous") and "geometry_commands" not in plan:
+        if not plan.get("ambiguous") and "geometry_commands" not in plan and plan.get("tasks"):
             resolve_answer_context(plan, current_question, state, context)
     except ContextError as exc:
         return _new_response(conversation_id, str(exc))
@@ -1891,22 +1964,31 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc))
     except PlanValidationError as exc:
         logger.warning("Plan không hợp lệ: %s", exc)
+        if isinstance(exc.__cause__, GeometryCommandError):
+            return _geometry_error_response(conversation_id, exc.__cause__, stage="lập kế hoạch")
         return _new_response(
             conversation_id,
-            "Mình chưa lập được kế hoạch hợp lệ cho yêu cầu này, bạn thử diễn đạt lại nhé.",
+            f"Chưa lập được kế hoạch hợp lệ. {exc}",
             success=False, errors=[str(exc)],
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
 
+    if not plan.get("tasks") and "geometry_commands" not in plan and plan.get("_canvas_confirmation"):
+        return _new_response(conversation_id, plan["_canvas_confirmation"])
+
     if "geometry_commands" in plan:
         try:
             result = run_geometry_commands(state_manager, conversation_id, plan["geometry_commands"], context.canvas_revision)
         except GeometryCommandError as exc:
-            return _new_response(conversation_id, str(exc), success=False, errors=[exc.detail()])
+            tool = plan["geometry_commands"][exc.index]["tool"] if exc.index is not None else None
+            return _geometry_error_response(conversation_id, exc, stage="dựng hình", tool=tool)
         unit_labels = {"length": "đơn vị độ dài", "area": "đơn vị diện tích", "volume": "đơn vị thể tích", "deg": "độ"}
         measurements = [f"{item['value']:.8g} {unit_labels[item['unit']]}" for item in result["results"] if "value" in item]
-        content = "Kết quả đo trên hình " + ", ".join(measurements) + "." if measurements else "Đã thực hiện các phép dựng trên Canvas."
+        content = plan.get("_canvas_confirmation") or (
+            "Kết quả đo trên hình " + ", ".join(measurements) + "." if measurements
+            else "Đã thực hiện các phép dựng trên Canvas."
+        )
         snapshot = state_manager.get_state(conversation_id)
         context.target_object_ids = list(dict.fromkeys([
             *context.target_object_ids,
@@ -1919,7 +2001,9 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
         context.canvas_revision = snapshot["canvas_revision"]
         state_manager.set_problem_context(conversation_id, scoped_context(snapshot, context)["problem_context"])
         state_manager.add_turn(conversation_id, current_question, content)
-        return _new_response(conversation_id, content, canvas=result["canvas"])
+        return _new_response(conversation_id, content, canvas=result["canvas"], canvas_metadata={
+            key: result[key] for key in ("canvas_revision", "point_modes")
+        })
 
     tasks = plan.get("tasks", [])
     text = folded(current_question)
@@ -2034,12 +2118,13 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
     state["coordinate_control"] = merged_control
 
     # Commit only against the Canvas revision used to resolve and validate IDs.
+    metadata = None
     try:
         with state_manager.canvas_transaction(conversation_id, context.canvas_revision) as commit:
             before = state_manager.get_state(conversation_id)
             before_points = before["geometry_registry"]["points"]
             exec_result = execution_controller.run(draw_plan, state)
-            if exec_result["success"] or not multiple_choice:
+            if exec_result["success"]:
                 refreshed = refresh_command_dependents(state_manager, conversation_id, before)
                 if refreshed:
                     updates = {obj["id"]: obj for obj in [*exec_result["canvas"]["update"], *refreshed]}
@@ -2049,6 +2134,7 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
                 )
                 _persist_validation(conversation_id, ordered_tasks, exec_result.get("results", []))
                 commit()
+                metadata = state_manager.canvas_metadata(conversation_id)
     except CanvasRevisionError as exc:
         return _new_response(conversation_id, str(exc), success=False)
     except (ContextError, GeometryCommandError) as exc:
@@ -2060,8 +2146,10 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
             raise
         logger.exception("Lỗi dựng hình của bài trắc nghiệm")
         return answer_without_drawing()
-    if multiple_choice and not exec_result["success"]:
-        return answer_without_drawing()
+    if not exec_result["success"]:
+        if multiple_choice:
+            return answer_without_drawing()
+        exec_result["canvas"] = _empty_canvas()
 
     answer_report = None
     if exec_result.get("success"):
@@ -2090,7 +2178,7 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
     return _new_response(
         conversation_id,
         content,
-        canvas=exec_result.get("canvas") or _empty_canvas(),
+        canvas=exec_result.get("canvas") or _empty_canvas(), canvas_metadata=metadata,
         success=bool(exec_result.get("success")) and not (
             answer_report and answer_report["status"] in {"failed", "unavailable"}
         ),

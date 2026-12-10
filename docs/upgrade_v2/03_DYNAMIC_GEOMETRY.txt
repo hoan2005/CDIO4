@@ -1,0 +1,208 @@
+VISUALMATH V2 | GIAI ĐOẠN 03 | HÌNH HỌC ĐỘNG
+Ngày 10/12/2026 · UTF-8
+
+1. Mục tiêu
+Kéo điểm 2D/3D, cập nhật phép dựng liên quan trong lúc kéo và kiểm tra
+hình học ở backend khi thả. Giữ định danh, ràng buộc, lịch sử thao tác
+và phân biệt dữ kiện đề bài với tọa độ bố cục.
+
+2. Hiện trạng trước khi sửa
+Geometry Engine Phase 02 đã có Geometry Command, giao dịch, ID, một chỉ
+mục phụ thuộc cho construction cũ và cập nhật bên cạnh lệnh chat. Canvas
+chỉ có click, nối điểm, pan, zoom hoặc orbit. API dựng hình đã nhận
+expected_revision, nhưng frontend chưa giữ revision cho thao tác kéo.
+
+3. Nguyên nhân
+Recipe Phase 02 làm mới theo thứ tự lưu và đối chiếu tập thay đổi khi
+duyệt đối tượng. Cách này không kiểm tra được thứ tự phụ thuộc khi có
+vòng lặp hoặc nhánh chứa định danh nguồn bị thiếu. StateManager đổi
+trạng thái constraint thành pending khi object bị sửa. Chưa có kiểm định
+bắt buộc tại điểm commit chung. Chưa có trạng thái preview, hook kéo
+điểm, hoặc lịch sử hoàn tác Canvas.
+
+4. Phương án và lý do
+Kết hợp dữ liệu depends_on, dependencies và generated_point_ids hiện
+có trong đồ thị theo ID. Duyệt từ điểm bẩn qua cạnh ngược, kiểm tra tổ
+tiên cần dùng rồi sắp xếp topo phần liên quan. Giữ công thức Geometry
+Engine và ConstructionSolver hiện có. Dùng StateManager.canvas_transaction
+làm biên commit chung, kiểm tra bản gốc và bản dự kiến bằng Python.
+Một yêu cầu nhiều lệnh có hiệu lực theo lô. Hoàn tác/làm lại dùng bản
+chụp dữ liệu Canvas với revision tăng dần.
+
+5–6. File và thành phần thay đổi
+- Thêm backend/geometry_validator/dependency_graph.py. GeometryDependencyGraph
+  lập chỉ mục forward/reverse và dirty_order. Điểm sinh thêm có cạnh từ
+  recipe sinh ra nó.
+- Thêm backend/geometry_validator/mutation_constraints.py. point_mode,
+  enforce_mutation và project_constraints nhận dạng quyền kéo, chiếu
+  tọa độ lên quỹ tích đơn giản và chặn commit sai điều kiện.
+- Sửa backend/geometry_validator/geometry_commands.py. MUTATION_SCHEMAS,
+  validate_commands, apply_mutation, move_point, refresh_command_dependents
+  và run_geometry_commands dùng đường thực thi chung. Endpoint của đoạn
+  dựng với độ dài cố định có ID ổn định và kéo đổi hướng được.
+- Sửa backend/geometry_validator/geometry_registry.py. build_registry ưu
+  tiên metadata từ đối tượng điểm chính. propagate_coordinates chỉ kết
+  xuất object thực sự tham chiếu các điểm đã thay đổi.
+- Sửa backend/geometry_validator/constraint_dispatcher.py. validate và
+  _required_point_names hỗ trợ giữ nguyên ID cũ có tiền tố point_ khi
+  xác minh theo registry.
+- Sửa backend/state/state_manager.py. canvas_transaction kiểm định, lưu
+  tối đa 40 bản undo và rollback cả khi phát sinh lỗi sau khi gọi commit.
+  restore_canvas_history khôi phục dữ liệu Canvas, registry, selection,
+  focus và problem context. canvas_metadata trả revision, loại điểm và
+  tùy chọn danh sách object. delete_geometry dùng đồ thị để xóa hậu duệ.
+- Sửa backend/controller/execution_controller.py và xuly_chatbot.py.
+  Xóa bằng dịch vụ chung. Thực thi chat lỗi hủy toàn bộ lô dựng. Đồng bộ
+  metadata Canvas với delta đã commit. Chat nhận “Hoàn tác” và “Làm lại”.
+  Chat nhận lệnh tọa độ trực tiếp như “Dời điểm A đến (0, 2)” bằng ID.
+  Clear Canvas cũng đi qua giao dịch.
+- Sửa backend/router/chatbot.py. Bổ sung GET /geometry/canvas/{conversation_id}
+  cho đồng bộ sau HTTP 409. POST /geometry/commands nhận lệnh đầu mối mới
+  move_point, rename_object, delete_object, undo và redo.
+- Thêm fontend/src/components/canvas/geometryDragPreview.ts và useGeometryDrag.ts.
+  buildDragPreview lập chỉ mục recipe trong Canvas, dùng lại cho cả
+  gesture. useGeometryDrag giới hạn preview theo requestAnimationFrame,
+  giữ trạng thái riêng của Canvas, hủy khi pointercancel/blur và gửi
+  lệnh mutation khi pointerup.
+- Sửa Canvas2D.tsx, Canvas3D.tsx, CanvasPanel.tsx và
+  fontend/src/utils/canvasPointTargets.ts. Hit target mang ID ổn định,
+  hỗ trợ kéo, báo lỗi tại Canvas, thêm Hoàn tác/Làm lại và xóa trực tiếp
+  qua API hình học. Lưới nền 2D nằm trên lớp tĩnh riêng. 3D có lựa chọn
+  mặt phẳng XY hoặc trục X, Y, Z.
+- Sửa fontend/src/services/chatService.ts, store/useAppStore.ts và
+  types/index.ts. Thêm CanvasRevision, PointMode, CanvasConflictError và
+  canvasSnapshot, gửi expected_revision và nạp bản chụp khi xung đột.
+  Đường updatePoint cũ cũng dùng lệnh move_point.
+- Thêm backend/test/test_dynamic_geometry.py,
+  fontend/tests/geometry-drag-preview.test.mjs và dynamic-geometry-browser.mjs.
+- Thêm báo cáo này và nối mục Phase 03 ở CHANGELOG.txt.
+
+7. Nghiệp vụ trước và sau
+Điểm tự do nhận tọa độ mới. Điểm cố định và điểm dựng thuần chỉ thay đổi
+qua điểm nguồn nếu quy tắc của chúng cho phép. Điểm thuộc đường, đoạn,
+tia, đường tròn 2D hoặc đường tròn 3D giữ tham số t/góc và luôn nằm trên
+giá đỡ. Điểm đầu mút có độ dài cố định chiếu lên quỹ tích phù hợp.
+Ràng buộc hình học đã xác minh bằng Python và dữ kiện toán học đã lưu
+được bảo vệ khi cập nhật. Ràng buộc hard, user_given, fixed đi qua kiểm
+định commit. Soft và validation-only có thể cần kiểm tra lại nếu dữ
+liệu đổi. Construction dependency do công thức quản lý. Sửa hình minh
+họa giữ nguyên nguồn gốc dữ kiện đề bài.
+
+8. Luồng thực thi
+Pointerdown chọn ID. Canvas 2D dùng gốc, tỷ lệ hai trục và vị trí chuột
+để lấy tọa độ thế giới. Canvas 3D raycast để chọn điểm, rồi giao tia với
+mặt phẳng XY đi qua điểm hoặc dùng hình chiếu tia lên trục đã chọn.
+Pointermove cập nhật trung điểm, đoạn/đa giác chia sẻ điểm, hình vuông
+và một số điểm trên đối tượng trong bộ nhớ. Trường hợp chưa có công thức
+preview hiển thị dấu vị trí dự kiến và giữ hình phụ thuộc ở trạng thái đã
+lưu. Pointerup gửi một POST có revision. Backend tính và kiểm tra nhánh
+bẩn, sau đó commit delta hoặc trả lý do và giữ hình trước đó.
+Nếu revision lệch, frontend lấy snapshot và đồng bộ hình phía máy chủ.
+
+9. Ví dụ
+A=(0,0), B=(4,0), M là trung điểm AB. Kéo A lên (0,2.5) cho preview
+M=(2,1.25). Trung điểm N=(0,4) của nhánh CD giữ nguyên. Khi thả chỉ cập
+nhật A và M với ID đã có. Nếu kéo làm hai đường xác định giao điểm
+thành song song, API trả no_unique_solution và trạng thái cũ giữ nguyên.
+Với AB=4, A=(0,0), yêu cầu di chuyển B đến (0,10) trả B=(0,4).
+
+10. Ảnh hưởng Frontend và Backend
+Konva, React Three Fiber, OrbitControls, Zustand và FastAPI được dùng
+tiếp. API dựng, biến đổi, đo và nối hình vẫn dùng định dạng cũ. API cập
+nhật thêm canvas_revision và point_modes. Endpoint snapshot trả objects.
+Delta vẫn gồm add/update/remove. Toolbar dựng hình giữ danh mục Phase 02.
+
+11. Prompt, AGENTS.md và SKILL.md
+Danh mục prompt dựng hình giữ phạm vi Construction Plan. Kéo Canvas,
+xóa qua giao diện và nút lịch sử đi thẳng API Python. Đã tìm AGENTS.md và
+SKILL.md trong repo ngoài thư mục dependency. Không tìm thấy tài liệu
+hướng dẫn dự án áp dụng để cập nhật.
+
+12. Regression mới
+Backend gồm 13 ca về trung điểm và nhánh độc lập, độ dài cố định và suy
+biến, vuông góc và song song, điểm trên đường tròn, hình vuông/lập phương
+và ID sinh, mất giao điểm, đồ thị có vòng hoặc thiếu nguồn, ID legacy và
+điểm cố định, đổi tên/xóa/undo/redo, API không gọi LLM, đầu mút của lệnh
+dựng biết độ dài, lệnh chat trực tiếp không gọi LLM và xóa xuyên qua
+chuỗi phụ thuộc cả dữ liệu cũ lẫn Geometry Command. Frontend thêm 3 ca preview trung điểm/nhánh độc lập,
+điểm trên đường tròn/ghost, hình vuông. Kịch bản Chrome kiểm tra Canvas
+2D, trục Z ở Canvas 3D, request lúc kéo/lúc thả và lưu tọa độ.
+
+13. Câu lệnh kiểm thử
+- PYTHONPATH=backend .venv/bin/python -m unittest backend.test.test_dynamic_geometry
+  Hai ca đầu tiên được chạy trước thay đổi và lỗi unknown_tool.
+- PYTHONPATH=backend timeout 60s .venv/bin/python /tmp/visualmath03_offline.py
+  Theo trình chạy offline ở Phụ lục A báo cáo 00. Dùng unittest discovery
+  trên backend/test, khóa mô hình giả và audit hook chặn kết nối, DNS, UDP.
+  TestClient/ASGITransport sử dụng socketpair nội bộ, cần quyền chạy ngoài
+  sandbox mặc định. Suite được chạy ngoài sandbox với hook nêu trên.
+- Tại fontend, node --test tests/*.test.mjs
+- Tại fontend, npm run build -- --outDir /tmp/visualmath03-dist
+- Đo Chrome với backend chạy từ gốc bằng
+  PYTHONPATH=backend .venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8000
+  và frontend chạy tại fontend bằng npm run dev -- --host 127.0.0.1 --port 5173.
+  Dùng node fontend/tests/dynamic-geometry-browser.mjs từ thư mục gốc.
+  Kịch bản dùng profile Chrome tạm, dữ liệu tổng hợp, proxy đóng và DNS
+  giới hạn localhost. Khởi động backend rỗng trước mỗi lần chạy.
+- PYTHONPATH=backend .venv/bin/python /tmp/visualmath03_engine_bench.py
+  Fixture gồm mỗi nhánh 2 điểm và 1 trung điểm; kéo một điểm nhánh đầu
+  105 lần, bỏ 5 mẫu đầu khi tính median/p95. Đo perf_counter theo lần gọi
+  công thức và toàn bộ lời gọi run_geometry_commands, bỏ thời gian tạo
+  fixture. Đếm số recipe thật bằng wrapper quanh compute.
+
+14. Kết quả thực tế và môi trường
+Python 3.12.3, Node 20.20.2, Chrome Headless 154.0.8037.97, Linux
+7.0.0-44-generic, Intel i5-9400 6 lõi. Chrome cửa sổ cấu hình 1360×850,
+ANGLE SwiftShader. Không dùng dịch vụ LLM thật.
+
+- Backend 204 phương thức, 3 failure đã có từ Phase 02, 0 error, 3 mục
+  skip (2 subtest solver native thiếu dependency và 1 eval LLM). Có
+  199 phương thức hoàn tất đạt, gồm 13 regression Phase 03. Ba lỗi cũ
+  liên quan nghiệm phức, thiếu họ nghiệm lượng giác và thiếu nghiệm âm.
+- Frontend 15 ca trong 4 tệp, 0 fail và 0 skip. TypeScript/Vite build đạt.
+  Cảnh báo Vite về kích thước chunk lớn vẫn xuất hiện.
+- Đo engine tại 2 nhánh: 105 lần kéo gọi đúng 105 recipe. Median công
+  thức 0,055 ms, median toàn mutation 2,94 ms và p95 3,36 ms. Tại 40
+  nhánh có 105 recipe, median công thức 0,073 ms, median mutation
+  50,11 ms và p95 101,01 ms. Các nhánh độc lập không gọi compute.
+  Chụp/sao chép state và làm mới index vẫn có chi phí theo quy mô Canvas.
+- Kịch bản Chrome cuối chạy đạt. Mỗi cử chỉ có 16 sự kiện di chuyển chuột
+  do Chrome DevTools gửi. Tính FPS từ số khoảng giữa callback
+  requestAnimationFrame chia cho thời gian mẫu. 2D với hai nhánh trung
+  điểm ghi 18 frame, 2,1 FPS, median 516,6 ms và p95 1.133,2 ms. 3D với
+  một nhánh trung điểm, kéo theo trục Z, ghi 25 frame, 8,0 FPS, median
+  133,2 ms và p95 316,7 ms. Đây là số đo trình duyệt headless trong cấu
+  hình phần mềm, gồm chi phí render và cấp sự kiện kiểm thử. Số đo thấp
+  hơn mốc tham khảo 60 FPS. Chưa có số đo trên máy có tăng tốc GPU.
+- Ở mỗi cử chỉ Chrome quan sát được 0 POST mutation lúc di chuyển,
+  1 POST khi thả và 0 POST tới chat/stream. 2D xác nhận trung điểm đã đổi
+  trên Canvas khi store vẫn giữ hình cũ. Sau thả, A=(0,2.5),
+  M=(2,1.25) và N=(0,4). 3D ghi E.z=0,7569, P.z=0,37845.
+  buildDragPreview xử lý 10.000 lần nhánh 2D trung bình 0,00242 ms/lần
+  trong Chrome, đo riêng phần tính dữ liệu preview, ngoài React/render.
+
+15. Vấn đề chưa xử lý
+Ba lỗi kiểm định toán học baseline giữ nguyên phạm vi giai đoạn. Các
+recipe phức tạp (ví dụ giao điểm đổi nhánh, khối đa diện) dùng preview có
+kiểm soát rồi chờ commit. Chưa chạy trải nghiệm cảm ứng trên thiết bị
+thật hoặc đánh giá model trực tuyến.
+
+16. Rủi ro và giới hạn
+Khi nhiều ràng buộc đồng thời, phép chiếu lặp cho các quỹ tích đơn giản
+có thể không tìm được vị trí chấp nhận được. Backend trả lỗi và giữ hình
+cũ. Một đỉnh neo hình lập phương có ít bậc tự do khi các đỉnh còn lại cố
+định. Chỉnh một đỉnh ra ngoài các vị trí hợp lệ sẽ bị từ chối; không tự
+dời các đỉnh neo khác. Lịch sử tối đa 40 thao tác mỗi hội thoại và nằm
+trong RAM. Bản chụp toàn trạng thái hỗ trợ rollback nhưng khiến chi phí
+tăng khi số đối tượng lớn. FPS phụ thuộc trình duyệt, GPU và tải máy.
+
+17. Rollback
+Hoàn tác nhóm thay đổi mã, test và mục Phase 03 trong CHANGELOG cùng
+lúc để giao diện và API cùng quay về hợp đồng cũ. Không có migration cơ
+sở dữ liệu. Khởi động lại backend làm mất Canvas và lịch sử trong RAM
+như với các dữ liệu hội thoại chưa được lưu bền.
+
+18. Kết luận nghiệm thu
+Các ca Phase 03 xác nhận hình học nhánh phụ thuộc, giao dịch và đồng bộ
+khi thả. Không dùng kết quả này để nghiệm thu các tính năng kiểm định
+toán học của giai đoạn sau hoặc xác nhận mục tiêu 60 FPS.

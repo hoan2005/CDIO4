@@ -15,6 +15,9 @@ function canvasHarness(dimension) {
   const connections = []
   const state = {
     selectedStartPoint: null,
+    interaction: null,
+    pick() {},
+    select() {},
     lastPointPress: { current: null },
     setSelectedStartPoint(point) { state.selectedStartPoint = point },
     setLocalSelection() {},
@@ -31,7 +34,7 @@ function canvasHarness(dimension) {
     targets: context.getCanvasPointTargets,
     markerOwners: context.getCanvasPointMarkerOwners,
     click(name, id) {
-      const event = { cancelBubble: false, stopPropagation() { this.cancelBubble = true } }
+      const event = { evt: {}, cancelBubble: false, stopPropagation() { this.cancelBubble = true } }
       context.click(event, { name, id, position: [0, 0] })
       if (!event.cancelBubble) state.selectedStartPoint = null
     },

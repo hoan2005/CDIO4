@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { measurementLabels } from '@/utils/measurementLabels'
-import { geometryGuides, guideKey } from '@/utils/geometryGuides'
+import { geometryGuides, guideKey, projectionExtensions2D } from '@/utils/geometryGuides'
+import type { ToolCanvasInteraction } from './GeometryToolbar'
+import { useGeometryDrag } from './useGeometryDrag'
 
 import {
   Stage,
   Layer,
+  Group,
   Line,
   Arrow,
   Circle,
@@ -133,8 +136,15 @@ interface Canvas2DProps {
   width?: number
   height?: number
   showAxes?: boolean
+  showGrid?: boolean
+  selectionIds?: string[]
+  pointerMode?: 'select' | 'pan'
+  interaction?: ToolCanvasInteraction | null
+  viewAction?: {kind:'fit' | 'reset'; token:number}
+  onSelectArea?: (ids: string[], additive: boolean) => void
+  onFit?: () => void
   // Props truyền từ state global (Zustand)
-  onObjectSelect?: (id: string | null, x: number, y: number) => void
+  onObjectSelect?: (id: string | null, x: number, y: number, additive?: boolean) => void
   selectedObjectId?: string | null
   onRemoveObject?: (id: string, message?: string) => void
   onSendMessage?: (message: string) => void
@@ -180,10 +190,17 @@ interface PolygonObject {
 // ============================================================
 
 export default function Canvas2D({
-  objects,
+  objects: committedObjects,
   width = 800,
   height = 600,
   showAxes = true,
+  showGrid = true,
+  selectionIds,
+  pointerMode = 'pan',
+  interaction,
+  viewAction,
+  onSelectArea,
+  onFit,
   onObjectSelect,
   selectedObjectId,
   onRemoveObject,
@@ -191,6 +208,13 @@ export default function Canvas2D({
   onConnectPoints,
 }: Canvas2DProps) {
 
+  const drag = useGeometryDrag(committedObjects, '2d')
+  const objects = drag.objects
+  const [hoverId, setHoverId] = useState<string | null>(null)
+  const [cursorPoint, setCursorPoint] = useState<[number, number] | null>(null)
+  const [box, setBox] = useState<{x:number; y:number; w:number; h:number} | null>(null)
+  const [overlap, setOverlap] = useState<{x:number; y:number; ids:string[]} | null>(null)
+  const skipBoxClick = useRef(false)
   const containerRef = useRef<HTMLDivElement>(null)
   const [viewportSize, setViewportSize] = useState({ width, height })
 
@@ -236,9 +260,9 @@ export default function Canvas2D({
         item.object.dimension === '2d'
     )
   }, [objects])
-  const extrema = useMemo(() => objects2D.flatMap(({ object }) =>
-    object.kind === 'function' ? (object.markers ?? []).filter(isExtremum) : []
-  ), [objects2D])
+  const extrema = useMemo(() => committedObjects.flatMap(({ object, visible }) =>
+    visible && object.dimension === '2d' && object.kind === 'function' ? (object.markers ?? []).filter(isExtremum) : []
+  ), [committedObjects])
   const pointTargets = useMemo(
     () => getCanvasPointTargets(objects, '2d'),
     [objects],
@@ -326,6 +350,7 @@ export default function Canvas2D({
   const originX = canvasWidth / 2 + pan.x
   const guideEdges = useMemo(() => geometryGuides(objects2D, '2d', ([x,y]) => [x,y,0])
     .flatMap(layer => layer.edges), [objects2D])
+  const projectionExtensions = useMemo(() => projectionExtensions2D(objects), [objects])
   const originY = canvasHeight / 2 + pan.y
   const scaleY = scale * verticalRatio
 
@@ -333,29 +358,106 @@ export default function Canvas2D({
     return [originX + x * scale, originY - y * scaleY]
   }
 
+  useEffect(() => {
+    if (!viewAction) return
+    if (viewAction.kind === 'reset') {
+      setScale(40); setVerticalRatio(1); setPan({x:0,y:0})
+      return
+    }
+    if (plotView && objects2D.every(({object}) => ['function','histogram','area_between'].includes(object.kind))) { fitPlot(); return }
+    const positions: number[][] = pointTargets.map(point => point.position)
+    if (plotView) positions.push(
+      [plotView.xBounds[0],plotView.yBounds[0]], [plotView.xBounds[1],plotView.yBounds[1]],
+    )
+    for (const {object} of objects2D) {
+      if ('center' in object && Array.isArray(object.center)) {
+        const [x,y] = object.center
+        const radius = 'radius' in object ? Number(object.radius) : 'a' in object && 'b' in object ? Math.max(Number(object.a), Number(object.b)) : 0
+        positions.push([x-radius,y-radius], [x+radius,y+radius])
+      }
+      if ('paths' in object) for (const path of object.paths) positions.push(...path)
+      if (object.kind === 'line' && Array.isArray(object.points)) positions.push(...object.points)
+    }
+    const finite = positions.filter(([x,y]) => Number.isFinite(x) && Number.isFinite(y))
+    if (!finite.length) { fitPlot(); return }
+    const [minX,maxX,minY,maxY] = finite.reduce(([a,b,c,d],[x,y]) =>
+      [Math.min(a,x),Math.max(b,x),Math.min(c,y),Math.max(d,y)], [Infinity,-Infinity,Infinity,-Infinity])
+    const next = Math.min(MAX_SCALE, canvasWidth * .72 / Math.max(2,maxX-minX), canvasHeight * .72 / Math.max(2,maxY-minY))
+    setScale(next); setVerticalRatio(1)
+    setPan({x:-(minX+maxX)*next/2, y:(minY+maxY)*next/2})
+  }, [viewAction])
+
+  const pointLabels = useMemo(() => {
+    const placed = new Map<string, {x:number;y:number;width:number}>()
+    for (const point of pointTargets) {
+      const x = originX + point.position[0] * scale
+      const y = originY - point.position[1] * scaleY
+      if (x < 0 || x > canvasWidth || y < 0 || y > canvasHeight) continue
+      const width = Math.min(canvasWidth, Math.max(24, point.name.length * 7 + 12))
+      const candidates = [[x+8,y-27],[x-width-8,y-27],[x+8,y+7],[x-width-8,y+7],[x-width/2,y-48],[x-width/2,y+28]]
+      const positions = candidates.map(([left,top]) => ({
+        x:Math.max(0,Math.min(canvasWidth-width,left)),
+        y:Math.max(0,Math.min(canvasHeight-20,top)),
+        width,
+      }))
+      const position = positions.find(candidate => [...placed.values()].every(other =>
+        candidate.x >= other.x+other.width+3 || candidate.x+candidate.width+3 <= other.x ||
+        candidate.y >= other.y+23 || candidate.y+23 <= other.y,
+      )) ?? positions[0]
+      placed.set(canvasPointMarkerKey(point.name,point.position,point.id),position)
+    }
+    return placed
+  }, [pointTargets, originX, originY, scale, scaleY, canvasWidth, canvasHeight])
+
+  const startPointDrag = (event: any, point: CanvasPointTarget) => {
+    event.cancelBubble = true
+    if (interaction || selectedStartPoint || !containerRef.current) return
+    const bounds = containerRef.current.getBoundingClientRect()
+    const toWorld = (pointer: PointerEvent) => [
+      ((pointer.clientX - bounds.left) * canvasWidth / bounds.width - originX) / scale,
+      (originY - (pointer.clientY - bounds.top) * canvasHeight / bounds.height) / scaleY,
+    ]
+    const initial = toWorld(event.evt)
+    drag.start(event.evt, point, pointer => toWorld(pointer).map(
+      (coordinate, index) => coordinate - initial[index] + point.position[index],
+    ))
+  }
+
+
   // ==========================================================
   // XỬ LÝ CHỌN ĐỐI TƯỢNG (CLICK VÀO SHAPE)
   // ==========================================================
-  const handleObjectClick = (e: any, id: string) => {
-    e.cancelBubble = true; // Ngăn chặn sự kiện click lan ra nền (stage)
-    const stage = e.target.getStage();
-    const pointer = stage.getPointerPosition();
-    
-    if (pointer) {
-      if (onObjectSelect) {
-        onObjectSelect(id, pointer.x, pointer.y);
-      }
-      setLocalSelection({ id, x: pointer.x, y: pointer.y });
+  const pick = (event: any, id: string | null) => {
+    if (skipBoxClick.current || drag.suppressClick()) return
+    const stage = event.target.getStage()
+    const pointer = stage?.getPointerPosition()
+    if (!pointer) return
+    if (event.evt.altKey) {
+      const intersecting = stage.find('.vm-pickable').filter((node: any) =>
+        node.getChildren().some((shape: any) => typeof shape.intersects === 'function' && shape.isVisible() && shape.listening() && shape.intersects(pointer)))
+      const nearPoints = pointTargets.filter(point => {
+        const [x,y] = toCanvasPoint(point.position[0], point.position[1])
+        return Math.hypot(x-pointer.x,y-pointer.y) <= 10
+      }).flatMap(point => point.id ? [point.id] : [])
+      const ids = [...new Set([...(id ? [id] : []), ...nearPoints, ...intersecting.map((node: any) => node.getAttr('objectId'))])]
+      if (ids.length > 1) { setOverlap({ ...pointer, ids }); return }
     }
+    setOverlap(null)
+    if (interaction) {
+      if (interaction.tool === 'create_point') interaction.place([(pointer.x-originX)/scale, (originY-pointer.y)/scaleY])
+      else if (id) interaction.pick(id)
+      return
+    }
+    onObjectSelect?.(id, pointer.x, pointer.y, !!(event.evt.shiftKey || event.evt.ctrlKey || event.evt.metaKey))
+    setLocalSelection(id && !onObjectSelect ? {id, x:pointer.x, y:pointer.y} : null)
+    if (!id) setSelectedStartPoint(null)
   }
 
-  // Bấm vào nền -> Bỏ chọn
-  const handleStageClick = (_e: any) => {
-    // Mọi click không bị shape chặn đều được xem là click vùng trống.
-    if (onObjectSelect) onObjectSelect(null, 0, 0)
-    setLocalSelection(null)
-    setSelectedStartPoint(null)
+  const handleObjectClick = (event: any, id: string) => {
+    event.cancelBubble = true
+    pick(event, id)
   }
+  const handleStageClick = (event: any) => pick(event, null)
 
   // Grid
   const gridLines = useMemo(() => {
@@ -463,6 +565,14 @@ export default function Canvas2D({
     const pointer = stage.getPointerPosition()
     if (!pointer) return
 
+    skipBoxClick.current = false
+    if (interaction) return
+    if (pointerMode === 'select' && event.evt.button === 0 &&
+      (target === stage || target.name() === 'canvas-background')) {
+      setBox({x:pointer.x, y:pointer.y, w:0, h:0})
+      return
+    }
+    if (pointerMode === 'select' && event.evt.button === 0) return
     setIsDragging(true)
     setDragStart({ x: pointer.x, y: pointer.y })
   }
@@ -473,6 +583,8 @@ export default function Canvas2D({
     const pointer = stage.getPointerPosition()
     if (!pointer) return
 
+    if (interaction) setCursorPoint([(pointer.x-originX)/scale, (originY-pointer.y)/scaleY])
+    if (box) setBox({...box,w:pointer.x-box.x,h:pointer.y-box.y})
     if (!isDragging) return
     const dx = pointer.x - dragStart.x
     const dy = pointer.y - dragStart.y
@@ -489,6 +601,10 @@ export default function Canvas2D({
     // Consume the completed click as well as pointer-down: otherwise the
     // stage clears the start point immediately after the second press.
     event.cancelBubble = true
+    if (interaction || event.evt.shiftKey || event.evt.altKey || event.evt.ctrlKey || event.evt.metaKey) {
+      pick(event, point.id ?? null)
+      return
+    }
     if (selectedStartPoint) {
       // Already have a start point selected
       if (pointReference(selectedStartPoint) === pointReference(point)) {
@@ -516,10 +632,23 @@ export default function Canvas2D({
       return
     }
     lastPointPress.current = { name: pointReference(point), time: now }
+    if (point.id) pick(event, point.id)
   }
 
-  const handleMouseUp = (_event: any) => {
+  const handleMouseUp = (event: any) => {
     setIsDragging(false)
+    if (!box) return
+    setBox(null)
+    if (Math.max(Math.abs(box.w), Math.abs(box.h)) < 5) return
+    skipBoxClick.current = true
+    setTimeout(() => { skipBoxClick.current = false }, 0)
+    const [x1,x2] = [box.x, box.x + box.w].sort((a,b) => a-b)
+    const [y1,y2] = [box.y, box.y + box.h].sort((a,b) => a-b)
+    const ids = event.target.getStage()?.find('.vm-pickable').flatMap((node: any) => {
+      const rect = node.getClientRect()
+      return rect.x >= x1 && rect.x+rect.width <= x2 && rect.y >= y1 && rect.y+rect.height <= y2 ? [node.getAttr('objectId')] : []
+    }) ?? []
+    onSelectArea?.(ids, event.evt.shiftKey)
   }
 
   const resetView = () => {
@@ -532,10 +661,11 @@ export default function Canvas2D({
   const hasObjects = objects2D.length > 0
   
   // Hàm trợ giúp để quyết định màu khi vẽ
+  const styles = new Map(objects2D.map(item => [item.id, item.object.display_style]))
   const getRenderColor = (objId: string, originalColor: string, fallback: string) => {
-    if (activeSelectedId === objId) {
-      return '#9CA3AF' // Trạng thái xám khi được chọn
-    }
+    const color = styles.get(objId)?.color
+    if (color) return color
+    if (activeSelectedId === objId || selectionIds?.includes(objId) || hoverId === objId) return '#2563eb'
     return resolveColor(originalColor, fallback)
   }
 
@@ -546,7 +676,7 @@ export default function Canvas2D({
         height: '100%',
         position: 'relative',
         overflow: 'hidden',
-        background: '#F8FAFC',
+        background: '#fbfdff',
       }}
       ref={containerRef}
     >
@@ -557,13 +687,16 @@ export default function Canvas2D({
         onMouseDown={handleMouseDown}
         onMouseMove={handleMouseMove}
         onMouseUp={handleMouseUp}
-        onMouseLeave={handleMouseUp}
-        onClick={handleStageClick}
-        style={{ cursor: selectedStartPoint ? 'crosshair' : isDragging ? 'grabbing' : 'grab' }}
+        onMouseLeave={event => { handleMouseUp(event); setCursorPoint(null); setHoverId(null) }}
+        onContextMenu={event => event.evt.preventDefault()}
+        onTap={handleStageClick}
+        onClick={event => { if (!drag.suppressClick()) handleStageClick(event) }}
+        style={{ cursor: selectedStartPoint || interaction ? 'crosshair' : isDragging ? 'grabbing' : pointerMode === 'pan' ? 'grab' : 'default', touchAction: 'none' }}
       >
         <Layer>
-          <Rect name="canvas-background" x={0} y={0} width={canvasWidth} height={canvasHeight} fill="#F8FAFC" />
-          {gridLines}
+          <Rect name="canvas-background" x={0} y={0} width={canvasWidth} height={canvasHeight} fill="#fbfdff" />
+          <Group listening={false}>
+          {showGrid && gridLines}
 
           {showAxes && (
             <>
@@ -582,9 +715,15 @@ export default function Canvas2D({
             </>
           )}
 
+          </Group>
+        </Layer>
+        <Layer>
           {/* OBJECTS */}
-          {objects2D.map(item => {
-            const isSelected = activeSelectedId === item.id;
+          {[...objects2D, ...(interaction?.preview ?? [])].map(item => {
+            const isPreview = !!interaction?.preview.some(candidate => candidate.id === item.id)
+            const style = styles.get(item.id) ?? {}
+            const render = () => {
+            const isSelected = activeSelectedId === item.id || selectionIds?.includes(item.id) || hoverId === item.id || isPreview;
             
             // ---------------- FUNCTION ----------------
             if (item.object.kind === 'function') {
@@ -624,7 +763,7 @@ export default function Canvas2D({
                     <Line key={index}
                       points={segment.flatMap(([x, y]) => toCanvasPoint(x, y))}
                       stroke={currentColor} dash={getDash(graph.line_style, 2.5)}
-                      strokeWidth={isSelected ? 4 : 2.5}
+                      strokeWidth={style.stroke_width ?? (isSelected ? 4 : 2.5)}
                       lineCap="round" lineJoin="round" hitStrokeWidth={10}
                       onClick={(e) => handleObjectClick(e, item.id)}
                       onTap={(e) => handleObjectClick(e, item.id)}
@@ -710,19 +849,9 @@ export default function Canvas2D({
                 polygonPoints.push(canvasX, canvasY)
                 vertexCoordinates.push({ name: vertex, x: coordinate[0], y: coordinate[1] })
               }
-              const centroid = vertexCoordinates.reduce(
-                (sum, vertex) => ({
-                  x: sum.x + vertex.x / vertexCoordinates.length,
-                  y: sum.y + vertex.y / vertexCoordinates.length,
-                }),
-                { x: 0, y: 0 },
-              )
-
               const currentColor = getRenderColor(item.id, polygon.style?.color || '', '#64748B')
               const polygonLineWidth = Math.max(1, polygon.style?.stroke_width ?? 2.5)
-              let polygonFill = resolveColor(polygon.style?.fill_color ?? polygon.style?.fill, '#64748B')
-              if (isSelected) polygonFill = '#D1D5DB' // Xám nhạt cho nền khối đa giác khi bị chọn
-              const hasFill = Boolean(polygon.style?.fill_color || polygon.style?.fill)
+              const polygonFill = resolveColor(polygon.style?.fill_color ?? polygon.style?.fill, currentColor)
 
               return (
                 <React.Fragment key={item.id}>
@@ -730,12 +859,11 @@ export default function Canvas2D({
                     points={polygonPoints}
                     closed
                     stroke={currentColor}
-                    strokeWidth={isSelected ? polygonLineWidth + 2 : polygonLineWidth}
+                    strokeWidth={style.stroke_width ?? (isSelected ? polygonLineWidth + 1 : polygonLineWidth)}
                     dash={getDash(polygon.style?.line_style, polygonLineWidth)}
                     lineCap="round"
                     lineJoin="round"
-                    fill={hasFill || isSelected ? polygonFill : undefined} // Fill xám mờ để dễ nhìn
-                    opacity={isSelected && !hasFill ? 0.3 : 1}
+                    fill={polygonFill + (polygonFill.length === 7 ? (isSelected ? '27' : '1c') : '')}
                     hitStrokeWidth={10}
                     onClick={(e) => handleObjectClick(e, item.id)}
                     onTap={(e) => handleObjectClick(e, item.id)}
@@ -744,12 +872,8 @@ export default function Canvas2D({
                     const key = canvasPointMarkerKey(vertex.name, [vertex.x, vertex.y], item.object.point_ids?.[vertex.name])
                     if (pointMarkerOwners.get(key) !== item.id) return null
                     const [pointX, pointY] = toCanvasPoint(vertex.x, vertex.y)
-                    const directionX = vertex.x - centroid.x
-                    const directionY = vertex.y - centroid.y
-                    const directionLength = Math.hypot(directionX, directionY) || 1
-                    const labelWidth = Math.max(26, vertex.name.length * 8 + 12)
-                    const labelX = pointX + directionX / directionLength * 22 - labelWidth / 2
-                    const labelY = pointY - directionY / directionLength * 22 - 11
+                    const position = pointLabels.get(key)
+                    const {x:labelX, y:labelY, width:labelWidth} = position ?? {x:pointX+8,y:pointY-27,width:26}
 
                     return (
                       <React.Fragment key={`${item.id}-${vertex.name}`}>
@@ -763,6 +887,7 @@ export default function Canvas2D({
                           onClick={(e) => handleObjectClick(e, item.id)}
                           onTap={(e) => handleObjectClick(e, item.id)}
                         />
+                        {style.label_visible !== false && <>
                         <Rect
                           x={labelX}
                           y={labelY}
@@ -792,6 +917,7 @@ export default function Canvas2D({
                           onClick={(e) => handleObjectClick(e, item.id)}
                           onTap={(e) => handleObjectClick(e, item.id)}
                         />
+                        </>}
                       </React.Fragment>
                     )
                   })}
@@ -848,7 +974,7 @@ export default function Canvas2D({
 
               const color = getRenderColor(item.id, angle.color || '', '#2563EB')
               return <React.Fragment key={item.id}>
-                <Line points={marker} stroke={color} strokeWidth={isSelected ? 3.5 : 2}
+                <Line points={marker} stroke={color} strokeWidth={style.stroke_width ?? (isSelected ? 3.5 : 2)}
                   lineCap="round" lineJoin="round" hitStrokeWidth={12}
                   onClick={(e) => handleObjectClick(e, item.id)} onTap={(e) => handleObjectClick(e, item.id)} />
               </React.Fragment>
@@ -880,7 +1006,7 @@ export default function Canvas2D({
                     )
                   }
                   return <Line key={`${segment.start}-${segment.end}-${segmentIndex}`} points={ticks}
-                    stroke={color} strokeWidth={isSelected ? 3.5 : 2.25}
+                    stroke={color} strokeWidth={style.stroke_width ?? (isSelected ? 3.5 : 2.25)}
                     hitStrokeWidth={12} onClick={(e) => handleObjectClick(e, item.id)}
                     onTap={(e) => handleObjectClick(e, item.id)} />
                 })}
@@ -895,10 +1021,14 @@ export default function Canvas2D({
               if (!Array.isArray(center) || !Number.isFinite(radius) || radius <= 0) return null
               const [cx, cy] = toCanvasPoint(Number(center[0]), Number(center[1]))
               const color = getRenderColor(item.id, obj.color || obj.style?.color, '#2563EB')
-              return <Circle key={item.id} x={cx} y={cy} radius={radius * scale}
-                stroke={color} strokeWidth={isSelected ? 4 : 2.5}
-                fill={isSelected ? '#9CA3AF22' : undefined} hitStrokeWidth={12}
-                onClick={(e) => handleObjectClick(e, item.id)} onTap={(e) => handleObjectClick(e, item.id)} />
+              return <>
+                <Circle x={cx} y={cy} radius={radius * scale} scaleY={verticalRatio}
+                  stroke={color} strokeWidth={style.stroke_width ?? (isSelected ? 3.7 : 2.5)}
+                  fill={isSelected ? '#2563eb19' : undefined} hitStrokeWidth={12}
+                  onClick={(e) => handleObjectClick(e, item.id)} onTap={(e) => handleObjectClick(e, item.id)} />
+                {style.label_visible === true && <Text x={cx + 8} y={cy + radius * scaleY + 7}
+                  text={obj.label} fill={color} fontSize={12} listening={false} />}
+              </>
             }
 
             // ---------------- ELLIPSE ----------------
@@ -917,7 +1047,7 @@ export default function Canvas2D({
                 pts.push(...toCanvasPoint(x, y))
               }
               const color = getRenderColor(item.id, obj.color || obj.style?.color, '#2563EB')
-              return <Line key={item.id} points={pts} closed stroke={color} strokeWidth={isSelected ? 4 : 2.5}
+              return <Line key={item.id} points={pts} closed stroke={color} strokeWidth={style.stroke_width ?? (isSelected ? 4 : 2.5)}
                 hitStrokeWidth={12} onClick={(e) => handleObjectClick(e, item.id)} onTap={(e) => handleObjectClick(e, item.id)} />
             }
 
@@ -937,7 +1067,7 @@ export default function Canvas2D({
                     const y = orientation === 'vertical' ? Number(center[1]) + a * Math.cosh(t) : Number(center[1]) + b * Math.sinh(t)
                     pts.push(...toCanvasPoint(x, y))
                   }
-                  return <Line key={sign} points={pts} stroke={color} strokeWidth={isSelected ? 4 : 2.5}
+                  return <Line key={sign} points={pts} stroke={color} strokeWidth={style.stroke_width ?? (isSelected ? 4 : 2.5)}
                     hitStrokeWidth={12} onClick={(e) => handleObjectClick(e, item.id)} onTap={(e) => handleObjectClick(e, item.id)} />
                 })}
               </React.Fragment>
@@ -958,10 +1088,9 @@ export default function Canvas2D({
               return <React.Fragment key={item.id}>
                 <Circle x={x} y={y} radius={isSelected ? 7 : 5} fill={color}
                   onClick={(e) => handleObjectClick(e, item.id)} onTap={(e) => handleObjectClick(e, item.id)} />
-                {obj.label && (() => {
-                  const labelWidth = Math.max(26, String(obj.label).length * 8 + 12)
-                  const labelX = x + 12
-                  const labelY = y - 32
+                {style.label_visible !== false && obj.label && (() => {
+                  const position = pointLabels.get(canvasPointMarkerKey(obj.label,pos,item.object.point_ids?.[obj.label]))
+                  const {x:labelX,y:labelY,width:labelWidth} = position ?? {x:x+8,y:y-27,width:26}
                   return <React.Fragment key={item.id}>
                     <Rect x={labelX} y={labelY} width={labelWidth} height={22} cornerRadius={7}
                       fill="#FFFFFF" stroke="#CBD5E1" strokeWidth={1} shadowColor="#0F172A"
@@ -979,7 +1108,7 @@ export default function Canvas2D({
               return <React.Fragment key={item.id}>
                 {item.object.paths.map((path, index) =>
                   <Line key={index} points={path.flatMap(([x, y]) => toCanvasPoint(x, y))}
-                    stroke={color} strokeWidth={isSelected ? 4 : 2.5} hitStrokeWidth={12}
+                    stroke={color} strokeWidth={style.stroke_width ?? (isSelected ? 4 : 2.5)} hitStrokeWidth={12}
                     onClick={event => handleObjectClick(event, item.id)}
                     onTap={event => handleObjectClick(event, item.id)} />,
                 )}
@@ -1015,8 +1144,8 @@ export default function Canvas2D({
                     points={renderedLine.flat()}
                     stroke={currentColor}
                     fill={currentColor}
-                    dash={getDash(lineObject.style?.line_style ?? lineObject.line_style, 3)}
-                    strokeWidth={isSelected ? 5 : 3}
+                    dash={getDash(item.object.geometry_command?.auxiliary ? 'dashed' : lineObject.style?.line_style ?? lineObject.line_style, 3)}
+                    strokeWidth={style.stroke_width ?? (isSelected ? 4.2 : 2.6)}
                     lineCap="round"
                     hitStrokeWidth={15}
                     onClick={(e) => handleObjectClick(e, item.id)}
@@ -1026,7 +1155,7 @@ export default function Canvas2D({
                     <Text
                       x={(2 * renderedLine[0][0] + renderedLine[1][0]) / 3 + 8}
                       y={(2 * renderedLine[0][1] + renderedLine[1][1]) / 3 - 18}
-                      text={lineObject.label}
+                      text={style.label_visible === false ? '' : lineObject.label}
                       fill={currentColor}
                       fontSize={13}
                       listening={false}
@@ -1040,6 +1169,12 @@ export default function Canvas2D({
               )
             }
             return null
+            }
+            return <Group key={item.id} name={isPreview ? 'vm-preview' : 'vm-pickable'}
+              objectId={item.id} opacity={isPreview ? .44 : style.opacity ?? 1} listening={!isPreview}
+              onMouseEnter={() => setHoverId(item.id)} onMouseLeave={() => setHoverId(null)}>
+              {render()}
+            </Group>
           })}
 
           {/* EMPTY STATE */}
@@ -1050,22 +1185,14 @@ export default function Canvas2D({
           {guideEdges.map(edge => <Line key={guideKey(edge)}
             points={edge.flatMap(([x,y]) => toCanvasPoint(x,y))}
             stroke="#0E7490" strokeWidth={2} listening={false} />)}
+          {projectionExtensions.map(edge => <Line key={guideKey(edge)}
+            points={edge.flatMap(([x, y]) => toCanvasPoint(x, y))}
+            stroke="#64748B" strokeWidth={1.5} dash={[5, 4]} listening={false} />)}
           {measurementLabels(objects2D, '2d').map(({key, text, position}) => {
             const [x, y] = toCanvasPoint(position[0], position[1])
             return <Text key={key} x={x + 4} y={y - 16} text={text} fontSize={13}
               fill="#1E40AF" listening={false} />
           })}
-          {!selectedStartPoint && pointTargets.length > 0 && (
-            <Text
-              x={12}
-              y={12}
-              text="Nhấp đúp vào một điểm để chọn điểm đầu, sau đó nhấp vào điểm khác để nối"
-              fontSize={13}
-              fill="#64748B"
-              listening={false}
-            />
-          )}
-
           {selectedStartPoint && (
             <>
               {pointTargets.map(point => {
@@ -1106,6 +1233,30 @@ export default function Canvas2D({
             </>
           )}
 
+          {box && <Rect x={Math.min(box.x,box.x+box.w)} y={Math.min(box.y,box.y+box.h)}
+            width={Math.abs(box.w)} height={Math.abs(box.h)} fill="#2563eb18" stroke="#2563eb" dash={[4,4]} listening={false} />}
+          {interaction && !interaction.preview.length && cursorPoint && (() => {
+            const snapped = pointTargets.find(point => {
+              const [x,y] = point.position
+              return Math.hypot((x-cursorPoint[0])*scale, (y-cursorPoint[1])*scaleY) < 12
+            })?.position ?? cursorPoint
+            const [cx,cy] = toCanvasPoint(snapped[0],snapped[1])
+            const [center] = interaction.points
+            if (interaction.tool === 'create_circle_through_point' && interaction.points.length === 1 && center) {
+              const [x,y] = toCanvasPoint(center[0],center[1])
+              return <Circle x={x} y={y} radius={Math.hypot(snapped[0]-center[0],snapped[1]-center[1])*scale}
+                scaleY={verticalRatio} stroke="#2563eb" strokeWidth={1.6} dash={[6,4]} listening={false} />
+            }
+            if (interaction.tool === 'create_point') return <Circle x={cx} y={cy} radius={5} stroke="#2563eb" dash={[3,2]} listening={false} />
+            if (center && ['create_midpoint','create_segment','create_line'].includes(interaction.tool)) {
+              const [x,y] = toCanvasPoint(center[0],center[1])
+              return <Line points={[x,y,cx,cy]} stroke="#2563eb" strokeWidth={1.6} dash={[6,4]} listening={false} />
+            }
+            return null
+          })()}
+          {drag.ghost && <Circle x={toCanvasPoint(drag.ghost[0], drag.ghost[1])[0]}
+            y={toCanvasPoint(drag.ghost[0], drag.ghost[1])[1]} radius={7}
+            stroke="#2563EB" dash={[3, 2]} listening={false} />}
           {pointTargets.map(point => {
             const [x, y] = toCanvasPoint(point.position[0], point.position[1])
             return (
@@ -1115,15 +1266,27 @@ export default function Canvas2D({
                 y={y}
                 radius={10}
                 fill="transparent"
+                onMouseEnter={() => setHoverId(point.id ?? null)}
+                onMouseLeave={() => setHoverId(null)}
+                onPointerDown={event => startPointDrag(event, point)}
                 onMouseDown={(event) => { event.cancelBubble = true }}
                 onTouchStart={(event) => { event.cancelBubble = true }}
-                onClick={(event) => handlePointTargetClick(event, point)}
-                onTap={(event) => handlePointTargetClick(event, point)}
+                onClick={event => { if (!drag.suppressClick()) handlePointTargetClick(event, point) }}
+                onTap={event => { if (!drag.suppressClick()) handlePointTargetClick(event, point) }}
               />
             )
           })}
         </Layer>
       </Stage>
+      {overlap && <div className="vm-overlap" style={{left:Math.min(overlap.x,canvasWidth-140), top:Math.min(overlap.y,canvasHeight-100)}} aria-label="Đối tượng trùng vùng">
+        {overlap.ids.map(id => <button key={id} onClick={() => {
+          if (interaction) interaction.pick(id)
+          else onObjectSelect?.(id,overlap.x,overlap.y)
+          setOverlap(null)
+        }}>{objects2D.find(item => item.id === id)?.object.label ?? id}</button>)}
+      </div>}
+      {drag.error && <button className="absolute bottom-14 right-3 rounded bg-red-50 px-3 py-2 text-sm text-red-800"
+        role="alert" onClick={drag.clearError}>{drag.error} ×</button>}
 
       {/* ======================================================
           CONTEXT MENU - REMOVE
@@ -1145,8 +1308,8 @@ export default function Canvas2D({
           <button
             onClick={() => {
                const message = `hãy xóa đối tượng "${activeSelectedId}" khỏi canvas`;
-                if (onSendMessage) onSendMessage(message);
-                else if (onRemoveObject) onRemoveObject(activeSelectedId, message);
+                if (onRemoveObject) onRemoveObject(activeSelectedId, message);
+                else onSendMessage?.(message);
                setLocalSelection(null);
             }}
             style={{
@@ -1170,11 +1333,11 @@ export default function Canvas2D({
         <button onClick={() => setScale(c => Math.min(MAX_SCALE, c * 1.15))} style={{ width: 30, height: 28, border: 'none', borderRadius: 6, background: '#F1F5F9', cursor: 'pointer' }}>+</button>
         <span style={{ minWidth: 58, textAlign: 'center', fontSize: 12, color: '#475569', alignSelf: 'center' }}>{formatNumber.format(Number(scale.toPrecision(3)))} px/u</span>
         <button onClick={() => setScale(c => Math.max(MIN_SCALE, c / 1.15))} style={{ width: 30, height: 28, border: 'none', borderRadius: 6, background: '#F1F5F9', cursor: 'pointer' }}>−</button>
-        <button onClick={resetView} style={{ height: 28, padding: '0 9px', border: 'none', borderRadius: 6, background: '#EEF2FF', color: '#3730A3', cursor: 'pointer', fontSize: 12, fontWeight: 600 }}>Vừa khung</button>
+        <button onClick={onFit ?? resetView} style={{ height: 28, padding: '0 9px', border: 'none', borderRadius: 6, background: '#EEF2FF', color: '#3730A3', cursor: 'pointer', fontSize: 12, fontWeight: 600 }}>Vừa khung</button>
       </div>
 
-      <div style={{ position: 'absolute', left: 14, bottom: 12, padding: '6px 9px', background: 'rgba(255,255,255,0.88)', border: '1px solid #E2E8F0', borderRadius: 8, fontSize: 11, color: '#64748B' }}>
-        Kéo để di chuyển • Cuộn chuột để zoom • Nhấn vào hình để xóa
+      <div className="vm-canvas-help" style={{ position: 'absolute', left: 14, bottom: 12, padding: '6px 9px', background: 'rgba(255,255,255,0.88)', border: '1px solid #E2E8F0', borderRadius: 8, fontSize: 11, color: '#64748B' }}>
+        {pointerMode === 'select' ? 'Kéo vùng để chọn · Alt + nhấp để chọn hình chồng' : 'Kéo nền để pan · Cuộn để zoom'}
       </div>
     </div>
   )

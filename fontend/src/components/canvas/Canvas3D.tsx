@@ -1,13 +1,20 @@
 import { Component, useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode, type RefObject } from 'react'
 import { measurementLabels } from '@/utils/measurementLabels'
 import { geometryGuides, guideKey } from '@/utils/geometryGuides'
-import { Canvas, events, useFrame, useThree, type EventManager } from '@react-three/fiber'
+import type { ToolCanvasInteraction } from './GeometryToolbar'
+import { useGeometryDrag } from './useGeometryDrag'
+import { Canvas, events, useFrame, useThree, type EventManager, type ThreeEvent } from '@react-three/fiber'
 import { OrbitControls, Html, Line } from '@react-three/drei'
 import {
   BufferGeometry,
   Float32BufferAttribute,
   Group,
+  GreaterDepth,
+  type Object3D,
   PerspectiveCamera,
+  MOUSE,
+  Plane,
+  Raycaster,
   Quaternion,
   ShapeUtils,
   Vector2,
@@ -22,6 +29,12 @@ import {
 
 // R3F normally dispatches to the nearest surface first. A grid line or
 // cube edge can intersect the ray before the vertex at the same location.
+function pickId(object: Object3D | null): string | undefined {
+  while (object) {
+    if (object.userData.objectId) return object.userData.objectId
+    object = object.parent
+  }
+}
 const vertexEvents: typeof events = store => ({
   ...events(store),
   filter: prioritizePointHits,
@@ -38,11 +51,12 @@ interface Canvas3DProps {
   onSwitchTo2D: () => void
   showAxes?: boolean
   showGrid?: boolean
-  onObjectSelect?: (id: string | null, x?: number, y?: number) => void
+  onObjectSelect?: (id: string | null, x?: number, y?: number, additive?: boolean) => void
+  selectionIds?: string[]
+  interaction?: ToolCanvasInteraction | null
+  pointerMode?: 'pan' | 'select'
+  viewAction?: {kind:'fit' | 'reset'; token:number}
   selectedObjectId?: string | null
-  // Parent should forward the supplied natural-language message to sendMessage().
-  onRemoveObject?: (id: string, message?: string) => void
-  onSendMessage?: (message: string) => void
   onConnectPoints?: (start: string, end: string) => void
 }
 
@@ -84,7 +98,7 @@ class Canvas3DErrorBoundary extends Component<
 
 type P3 = [number, number, number]
 type AnyObject = Record<string, any>
-const SELECTED = '#9CA3AF'
+const SELECTED = '#2563EB'
 const DEFAULT = '#334155'
 const POINT_RADIUS = 0.022
 const SELECTED_POINT_RADIUS = 0.028
@@ -98,8 +112,8 @@ function point3(value: unknown, fallback: P3 = [0, 0, 0]): P3 {
   return [Number(value[0]) || 0, Number(value[1]) || 0, Number(value[2]) || 0]
 }
 function colorOf(obj: AnyObject, selected: boolean, fallback = DEFAULT) {
-  if (selected) return SELECTED
-  const value = obj.style?.color ?? obj.color
+  if (selected && !obj.display_style?.color) return SELECTED
+  const value = obj.display_style?.color ?? obj.style?.color ?? obj.color
   return typeof value === 'string' && /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(value) ? value : fallback
 }
 function edgePairs(obj: AnyObject): Array<[P3, P3]> {
@@ -262,43 +276,48 @@ function VertexLabel({ name, point, center, color }: {
   </Html>
 }
 
-function DeleteMenu({ position, onDelete }: { position: P3; onDelete: (e: any) => void }) {
-  return <Html position={position} center occlude={false} zIndexRange={[100,0]}>
-    <button onPointerDown={e => e.stopPropagation()} onClick={onDelete} style={{
-      background:'#EF4444', color:'#fff', border:0, borderRadius:6, padding:'6px 10px',
-      cursor:'pointer', fontSize:12, fontWeight:600, whiteSpace:'nowrap',
-      boxShadow:'0 4px 12px rgba(0,0,0,.2)', pointerEvents:'auto'
-    }}>🗑️ Xóa đối tượng</button>
-  </Html>
-}
-
-function FitCamera({ center, radius, controlsRef }: {
-  center: P3; radius: number; controlsRef: RefObject<ComponentRef<typeof OrbitControls>>
+function FitCamera({ center, radius, controlsRef, action }: {
+  center: P3; radius: number; controlsRef: RefObject<ComponentRef<typeof OrbitControls>>; action?: Canvas3DProps['viewAction']
 }) {
   const { camera, size } = useThree()
+  const lastAction = useRef<number>()
   useEffect(() => {
     const controls = controlsRef.current
     if (!controls || !(camera instanceof PerspectiveCamera) || !size.width || !size.height) return
     const vertical = camera.getEffectiveFOV() * Math.PI / 360
     const horizontal = Math.atan(Math.tan(vertical) * size.width / size.height)
     const distance = radius > 0 ? 1.15 * radius / Math.sin(Math.min(vertical, horizontal)) : 8
-    const direction = camera.position.clone().sub(controls.target).normalize()
+    const reset = action?.kind === 'reset' && action.token !== lastAction.current
+    lastAction.current = action?.token
+    const direction = reset ? CAMERA_DIRECTION : camera.position.clone().sub(controls.target).normalize()
     controls.target.set(...center)
     camera.position.copy(controls.target).addScaledVector(direction.lengthSq() ? direction : CAMERA_DIRECTION, distance)
     camera.far = Math.max(10000, distance + 2 * radius)
     camera.updateProjectionMatrix()
     controls.update()
-  }, [camera, center, radius, size.width, size.height, controlsRef])
+  }, [camera, center, radius, size.width, size.height, controlsRef, action])
   return null
 }
 
-function RenderObject({ item, selected, onSelect, onRemove, lineExtensionLength, markedAngles }: {
-  item: CanvasObjectWithMeta; selected: boolean; onSelect: () => void; onRemove: () => void
+function RenderObject({ item, selected, onSelect, onHover, lineExtensionLength, markedAngles, ghost = false, pointIds }: {
+  item: CanvasObjectWithMeta; selected: boolean; onSelect?: (event: ThreeEvent<MouseEvent>) => void
+  onHover?: (id: string | null) => void; ghost?: boolean; pointIds?: Set<string>
   lineExtensionLength: number; markedAngles: [P3, P3, P3][]
 }) {
   const obj = item.object as unknown as AnyObject
   const color = colorOf(obj, selected, obj.kind === 'point' ? '#DC2626' : '#334155')
-  const stop = (e: any) => { e.stopPropagation(); onSelect() }
+  const style = item.object.display_style ?? {}
+  const opacity = ghost ? .42 : style.opacity
+  const labelVisible = style.label_visible !== false && !ghost
+  const standalone = (name: string) => pointIds?.has(item.object.point_ids?.[name] ?? '')
+  const width = (regular: number, active: number) => style.stroke_width ?? (selected ? active : regular)
+  const appearance = {transparent: opacity !== undefined, opacity: opacity ?? 1}
+  const handlers = ghost ? {} : {
+    userData:{objectId:item.id},
+    onClick:(event: ThreeEvent<MouseEvent>) => { event.stopPropagation(); onSelect?.(event) },
+    onPointerOver:(event: ThreeEvent<PointerEvent>) => { event.stopPropagation(); onHover?.(item.id) },
+    onPointerOut:() => onHover?.(null),
+  }
   const vertices = obj.vertices as Record<string, P3> | undefined
   const edges = useMemo(() => edgePairs(obj), [obj])
   const face = useMemo(() => {
@@ -310,29 +329,39 @@ function RenderObject({ item, selected, onSelect, onRemove, lineExtensionLength,
     return planarFace(order.map(name => point3(vertices[name])))
   }, [obj, vertices])
   useEffect(() => () => face?.geometry.dispose(), [face])
-  const anchor: P3 = vertices && Object.keys(vertices).length
-    ? point3(vertices[obj.apex_name] ?? Object.values(vertices)[0])
-    : obj.kind === 'point' ? point3(obj.position) :
-      obj.kind === 'sphere' ? point3(obj.center) :
-      obj.kind === 'cone' ? point3(obj.coordinates?.apex) :
-      obj.kind === 'plane' ? point3(obj.coordinates?.origin ?? obj.origin) : [0,0,0]
+  const solidFaces = useMemo(() => {
+    if (!vertices || !['cube','prism','pyramid'].includes(obj.kind)) return []
+    const names = Object.keys(vertices)
+    const base: string[] = obj.base_order ?? names.slice(0,4)
+    const top: string[] = obj.top_order ?? names.slice(4)
+    const orders: string[][] = [base]
+    if (obj.kind !== 'pyramid') orders.push(top)
+    for (let i=0; i<base.length; i++) {
+      const j=(i+1)%base.length
+      orders.push(obj.kind === 'pyramid' ? [base[i],base[j],obj.apex_name] : [base[i],base[j],top[j],top[i]])
+    }
+    return orders.flatMap(order => {
+      if (order.some(name => !vertices[name])) return []
+      const value = planarFace(order.map(name => point3(vertices[name])))
+      return value ? [value.geometry] : []
+    })
+  }, [obj, vertices])
+  useEffect(() => () => solidFaces.forEach(geometry => geometry.dispose()), [solidFaces])
 
   if (obj.kind === 'point') {
     const p = point3(obj.position ?? obj.coordinates?.position)
     const pointName = String(obj.label ?? '')
-    return <group onClick={stop}>
-      <mesh position={p}><sphereGeometry args={[selected ? SELECTED_POINT_RADIUS : POINT_RADIUS, 16, 16]}/><meshStandardMaterial color={color}/></mesh>
-      {pointName && <VertexLabel name={pointName} point={p} color={color}/>}
-      {selected && <DeleteMenu position={p} onDelete={onRemove}/>}
-    </group>
+    return <group {...handlers}>
+      <mesh position={p}><sphereGeometry args={[selected ? SELECTED_POINT_RADIUS : POINT_RADIUS, 16, 16]}/><meshStandardMaterial color={color} {...appearance}/></mesh>
+      {labelVisible && pointName && <VertexLabel name={pointName} point={p} color={color}/>}
+          </group>
   }
 
   if (obj.kind === 'space_circle' || obj.kind === 'paths') {
     const paths: number[][][] = obj.paths
-    return <group onClick={stop}>
-      {paths.map((path, index) => <Line key={index} points={path.map(position => point3(position))} color={color} lineWidth={selected ? 4 : 2.5} />)}
-      {selected && paths[0]?.[0] && <DeleteMenu position={point3(paths[0][0])} onDelete={onRemove}/>}
-    </group>
+    return <group {...handlers}>
+      {paths.map((path, index) => <Line key={index} points={path.map(position => point3(position))} color={color} lineWidth={width(2.5, 4)} {...appearance} />)}
+          </group>
   }
 
   if (obj.kind === 'line') {
@@ -349,13 +378,12 @@ function RenderObject({ item, selected, onSelect, onRemove, lineExtensionLength,
     const tipLength = Math.min(.4, length3(subtract3(b, a)) * .24)
     const tipBase = subtract3(b, scale3(direction, tipLength))
     const wing = scale3(normalize3(cross3(direction, Math.abs(direction[1]) < .9 ? [0, 1, 0] : [1, 0, 0])), tipLength * .4)
-    return <group onClick={stop}>
-      <Line points={linePoints} color={color} lineWidth={selected ? 5 : 3}
-        dashed={obj.line_style === 'dashed' || obj.line_style === 'dotted'} />
-      {obj.arrow && <Line points={[add3(tipBase, wing), b, subtract3(tipBase, wing)]} color={color} lineWidth={selected ? 5 : 3} />}
-      {obj.direction && <VertexLabel name={obj.label} point={a} color={color} />}
-      {selected && <DeleteMenu position={a} onDelete={onRemove}/>}
-    </group>
+    return <group {...handlers}>
+      <Line points={linePoints} color={color} lineWidth={width(3, 5)} {...appearance}
+        dashed={obj.geometry_command?.auxiliary || obj.line_style === 'dashed' || obj.line_style === 'dotted'} />
+      {obj.arrow && <Line points={[add3(tipBase, wing), b, subtract3(tipBase, wing)]} color={color} lineWidth={width(3, 5)} {...appearance} />}
+      {labelVisible && obj.direction && <VertexLabel name={obj.label} point={a} color={color} />}
+          </group>
   }
 
   if (obj.kind === 'polygon' && vertices) {
@@ -367,17 +395,16 @@ function RenderObject({ item, selected, onSelect, onRemove, lineExtensionLength,
       (sum, [, position]) => add3(sum, scale3(position, 1 / vertexPositions.length)),
       [0, 0, 0] as P3,
     )
-    return <group onClick={stop}>
+    return <group {...handlers}>
       {face && <mesh geometry={face.geometry}>
         <meshBasicMaterial color={fill} side={2} transparent depthWrite={!hasFill}
-          opacity={hasFill ? (selected ? .75 : .65) : (selected ? .32 : .18)}/>
+          opacity={opacity ?? (hasFill ? .65 : .18)}/>
       </mesh>}
-      {!obj.fill_only && edges.map((edge, index) => <Line key={index} points={edge} color={color} lineWidth={selected ? 5 : 2.5}/>)}
-      {!obj.fill_only && vertexPositions.map(([name, position]) => (
+      {!obj.fill_only && edges.map((edge, index) => <Line key={index} points={edge} color={color} lineWidth={width(2.5, 5)} {...appearance}/>)}
+      {labelVisible && !obj.fill_only && vertexPositions.filter(([name]) => !standalone(name)).map(([name, position]) => (
         <VertexLabel key={name} name={name} point={position} center={center} color="#111827"/>
       ))}
-      {selected && <DeleteMenu position={anchor} onDelete={onRemove}/>}
-    </group>
+          </group>
   }
 
   if (obj.kind === 'angle') {
@@ -396,11 +423,10 @@ function RenderObject({ item, selected, onSelect, onRemove, lineExtensionLength,
     const inPlane = normalize3(subtract3(v, scale3(u, dot)))
     const markerSize = Number(obj.marker_size) || .35
     if (obj.right_angle) {
-      return <group onClick={stop}>
+      return <group {...handlers}>
         <RightAngleMark vertex={vertex} first={firstRay} last={lastRay} color={color}
           maximum={Math.min(markerSize, .17 * Math.min(length3(firstRay), length3(lastRay)))} interactive />
-        {selected && <DeleteMenu position={vertex} onDelete={onRemove}/>}
-      </group>
+              </group>
     }
     const markerPoints: P3[] = []
     for (let step = 0; step <= 24; step++) {
@@ -410,10 +436,9 @@ function RenderObject({ item, selected, onSelect, onRemove, lineExtensionLength,
         scale3(add3(scale3(u, Math.cos(theta)), scale3(inPlane, Math.sin(theta))), markerSize),
       ))
     }
-    return <group onClick={stop}>
-      <Line points={markerPoints} color={color} lineWidth={selected ? 4 : 2.5}/>
-      {selected && <DeleteMenu position={vertex} onDelete={onRemove}/>}
-    </group>
+    return <group {...handlers}>
+      <Line points={markerPoints} color={color} lineWidth={width(2.5, 4)} {...appearance}/>
+          </group>
   }
 
   if (obj.kind === 'equal_segments') {
@@ -438,10 +463,9 @@ function RenderObject({ item, selected, onSelect, onRemove, lineExtensionLength,
         ])
       }
     }
-    return <group onClick={stop}>
-      {markLines.map((line, index) => <Line key={index} points={line} color={color} lineWidth={selected ? 4 : 2.5}/>)}
-      {selected && markLines.length > 0 && <DeleteMenu position={markLines[0][0]} onDelete={onRemove}/>}
-    </group>
+    return <group {...handlers}>
+      {markLines.map((line, index) => <Line key={index} points={line} color={color} lineWidth={width(2.5, 4)} {...appearance}/>)}
+          </group>
   }
 
   if (obj.kind === 'cube' || obj.kind === 'pyramid' || obj.kind === 'prism') {
@@ -462,41 +486,44 @@ function RenderObject({ item, selected, onSelect, onRemove, lineExtensionLength,
       samePoint(foot, vertex) && (samePoint(apex, first) || samePoint(apex, last)),
     )
     const basePoint = foot && !hasMark && face?.positions.find(point => !samePoint(foot, point))
-    return <group onClick={stop}>
-      {face && <mesh geometry={face.geometry}>
-        <meshBasicMaterial color="#38BDF8" side={2} transparent opacity={selected ? .3 : .22}
-          depthWrite={false} polygonOffset polygonOffsetFactor={1} polygonOffsetUnits={1} />
-      </mesh>}
+    return <group {...handlers}>
+      {solidFaces.map((geometry,index) => <mesh key={index} geometry={geometry} renderOrder={-2}>
+        <meshBasicMaterial color={color} side={2} transparent opacity={ghost ? .08 : (opacity ?? 1) * .12}
+          depthWrite={!ghost && opacity !== 0} polygonOffset polygonOffsetFactor={2} polygonOffsetUnits={2} />
+      </mesh>)}
       {edges.map((edge, i) => {
         if (foot && apex && (
           samePoint(edge[0], apex) && samePoint(edge[1], foot) ||
           samePoint(edge[1], apex) && samePoint(edge[0], foot)
         )) return null
-        return <Line key={i} points={edge} color={color} lineWidth={selected ? 5 : 2.5} />
+        return <group key={i}>
+          {!ghost && <Line points={edge} color={color} lineWidth={width(1.6,3)} transparent opacity={(opacity ?? 1)*.45}
+            dashed dashSize={.14} gapSize={.11} depthFunc={GreaterDepth} depthWrite={false} renderOrder={1} raycast={() => {}} />}
+          <Line points={edge} color={color} lineWidth={width(2.5, 5)} {...appearance}
+            transparent depthWrite={false} renderOrder={2} />
+        </group>
       })}
-      {foot && apex && <Line points={[apex, foot]} color={ALTITUDE_COLOR} lineWidth={selected ? 4.5 : 3.5}
-        depthTest={false} depthWrite={false} renderOrder={2} />}
+      {foot && apex && <Line points={[apex, foot]} color={ALTITUDE_COLOR} lineWidth={width(2.2, 3)} {...appearance}
+        dashed dashSize={.16} gapSize={.1} depthTest={false} depthWrite={false} renderOrder={2} />}
       {foot && apex && basePoint && <RightAngleMark vertex={foot} first={subtract3(apex, foot)}
         last={subtract3(basePoint, foot)} color={ALTITUDE_COLOR}
         maximum={.17 * Math.min(Math.abs(height), length3(subtract3(basePoint, foot)))} />}
       {vertexPositions.map(([name, p]) => {
         return <group key={name}>
-          <mesh position={p}><sphereGeometry args={[selected ? SELECTED_POINT_RADIUS : POINT_RADIUS, 12, 12]}/><meshStandardMaterial color={color}/></mesh>
-          <VertexLabel name={name} point={p} center={center} color="#111827"/>
+          <mesh position={p}><sphereGeometry args={[selected ? SELECTED_POINT_RADIUS : POINT_RADIUS, 12, 12]}/><meshStandardMaterial color={color} {...appearance}/></mesh>
+          {labelVisible && !standalone(name) && <VertexLabel name={name} point={p} center={center} color="#111827"/>}
         </group>
       })}
-      {selected && <DeleteMenu position={anchor} onDelete={onRemove}/>}
-    </group>
+          </group>
   }
 
   if (obj.kind === 'sphere') {
     const center = point3(obj.center ?? obj.coordinates?.center)
     const radius = Number(obj.radius)
     if (!(radius > 0)) return null
-    return <group onClick={stop}>
-      <mesh position={center}><sphereGeometry args={[radius, 32, 20]}/><meshStandardMaterial color={color} wireframe transparent opacity={selected ? .9 : .65}/></mesh>
-      {selected && <DeleteMenu position={center} onDelete={onRemove}/>}
-    </group>
+    return <group {...handlers}>
+      <mesh position={center}><sphereGeometry args={[radius, 32, 20]}/><meshStandardMaterial color={color} wireframe transparent opacity={opacity ?? .65}/></mesh>
+          </group>
   }
 
   if (obj.kind === 'cone' || obj.kind === 'cylinder') {
@@ -513,40 +540,38 @@ function RenderObject({ item, selected, onSelect, onRemove, lineExtensionLength,
       const radians = index * Math.PI / 32
       return [radius * Math.cos(radians), y, radius * Math.sin(radians)]
     })
-    return <group onClick={stop}>
+    return <group {...handlers}>
       <group position={mid} quaternion={orientation}>
         <mesh>
           <cylinderGeometry args={[isCone ? 0 : radius, radius, height, 48]}/>
-          <meshStandardMaterial color={color} transparent opacity={selected ? .45 : .25} depthWrite={false} />
+          <meshStandardMaterial color={color} transparent opacity={opacity ?? .25} depthWrite={false} />
         </mesh>
         <Line points={rim(-height / 2)} color={color} lineWidth={2} />
         {!isCone && <Line points={rim(height / 2)} color={color} lineWidth={2} />}
       </group>
       <Line points={[base, top]} color={color} lineWidth={1.5} dashed dashSize={height / 22} gapSize={height / 35} />
-      {selected && <DeleteMenu position={top} onDelete={onRemove}/>}
-    </group>
+          </group>
   }
 
   if (obj.kind === 'plane') {
     const origin = point3(obj.coordinates?.origin ?? obj.origin)
-    const normal = point3(obj.coordinates?.normal, [0, 0, 1])
+    const normal = point3(obj.normal ?? obj.coordinates?.normal, [0, 0, 1])
     const orientation = new Quaternion().setFromUnitVectors(
       new Vector3(0, 0, 1), new Vector3(...normal).normalize(),
     )
     const size = Math.max(6, lineExtensionLength * .4)
     const half = size / 2
-    return <group onClick={stop}>
+    return <group {...handlers}>
       <group position={origin} quaternion={orientation}>
         <mesh>
           <planeGeometry args={[size, size]}/>
-          <meshBasicMaterial color={color} side={2} transparent opacity={selected ? .35 : .16} depthWrite={false} />
+          <meshBasicMaterial color={color} side={2} transparent opacity={opacity ?? .16} depthWrite={false} />
         </mesh>
         <Line points={[[-half, -half, 0], [half, -half, 0], [half, half, 0], [-half, half, 0], [-half, -half, 0]]}
           color={color} lineWidth={1.5} />
       </group>
-      {obj.label && <VertexLabel name={obj.label} point={origin} color={color} />}
-      {selected && <DeleteMenu position={origin} onDelete={onRemove}/>}
-    </group>
+      {labelVisible && obj.label && <VertexLabel name={obj.label} point={origin} color={color} />}
+          </group>
   }
 
   return null
@@ -561,18 +586,25 @@ export default function Canvas3D(props: Canvas3DProps) {
 }
 
 function Canvas3DView({
-  objects,
+  objects: committedObjects,
   onSwitchTo2D,
   showAxes = true,
   showGrid = true,
   onObjectSelect,
   selectedObjectId,
-  onRemoveObject,
-  onSendMessage,
+  selectionIds,
+  pointerMode,
+  interaction,
+  viewAction,
   onConnectPoints,
 }: Canvas3DProps) {
+  const drag = useGeometryDrag(committedObjects, '3d')
+  const objects = drag.objects
+  const [dragAxis, setDragAxis] = useState<'xy' | 'x' | 'y' | 'z'>('xy')
   const [localSelection, setLocalSelection] = useState<string | null>(null)
   const [selectedStartPoint, setSelectedStartPoint] = useState<CanvasPointTarget | null>(null)
+  const [hoverId, setHoverId] = useState<string | null>(null)
+  const [overlap, setOverlap] = useState<{x:number; y:number; ids:string[]} | null>(null)
   const [hoverTarget, setHoverTarget] = useState<CanvasPointTarget | null>(null)
   const [contextLost, setContextLost] = useState(false)
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -609,6 +641,7 @@ function Canvas3DView({
     }
     return geometryGuides(objects3D, '3d', point3, drawnEdges, drawnFaces)
   }, [objects3D])
+  const standalonePoints = useMemo(() => new Set(objects.filter(item => item.object.kind === 'point').map(item => item.id)), [objects])
   const pointTargets = useMemo(
     () => getCanvasPointTargets(objects, '3d'),
     [objects],
@@ -623,6 +656,10 @@ function Canvas3DView({
     // Stop the click itself so neither the grid nor objects behind the
     // point can clear the connection selected by this gesture.
     event.stopPropagation()
+    if (interaction || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey) {
+      if (point.id) select(point.id, event)
+      return
+    }
     if (selectedStartPoint) {
       // Already have a start point selected
       if (pointReference(selectedStartPoint) === pointReference(point)) {
@@ -651,11 +688,13 @@ function Canvas3DView({
       return
     }
     lastPointPress.current = { name: pointReference(point), time: now }
+    if (point.id) select(point.id, event)
   }
 
   const view = useMemo(() => {
     const positions: P3[] = []
-    for (const item of objects3D) {
+    for (const item of committedObjects) {
+      if (!item.visible || item.object.dimension !== '3d') continue
       const object = item.object as unknown as AnyObject
       const includeRadius = (p: P3, r: number) => {
         const delta: P3 = [r, r, r]
@@ -675,6 +714,8 @@ function Canvas3DView({
       } else if (object.kind === 'cylinder') {
         includeRadius(point3(object.base_center), object.radius)
         includeRadius(point3(object.top_center), object.radius)
+      } else if (Array.isArray(object.paths)) {
+        for (const path of object.paths) positions.push(...path.map((position: unknown) => point3(position)))
       } else if (object.kind === 'line' && Array.isArray(object.points)) {
         positions.push(...object.points.slice(0, 2).map((position: unknown) => point3(position)))
       }
@@ -685,48 +726,116 @@ function Canvas3DView({
     const center = scale3(add3(minimum, maximum), .5)
     const radius = Math.max(.1, length3(scale3(subtract3(maximum, minimum), .5)))
     return { center, radius }
-  }, [objects3D])
+  }, [committedObjects])
   const axisLength = Math.max(2 * view.radius, 4)
+  const axisLabelOffset = Math.max(1.45 * view.radius, 2.6)
   const axes: Array<{ label: string; point: P3; color: string }> = [
     { label: 'x', point: [axisLength, 0, 0], color: '#b91c1c' },
     { label: 'y', point: [0, axisLength, 0], color: '#15803d' },
     { label: 'z', point: [0, 0, axisLength], color: '#1d4ed8' },
   ]
 
-  const select = (id: string) => {
-    setLocalSelection(id)
-    onObjectSelect?.(id)
+  const place = (clientX: number, clientY: number) => {
+    const controls = controlsRef.current
+    const bounds = canvasRef.current?.getBoundingClientRect()
+    if (interaction?.tool !== 'create_point' || !controls || !bounds) return
+    const ray = new Raycaster()
+    ray.setFromCamera(new Vector2(2 * (clientX-bounds.left)/bounds.width - 1,
+      1 - 2 * (clientY-bounds.top)/bounds.height), controls.object)
+    const position = ray.ray.intersectPlane(new Plane(new Vector3(0,0,1),0), new Vector3())
+    if (position) interaction.place(position.toArray())
   }
-  const clearSelection = () => {
+  const select = (id: string, event?: ThreeEvent<MouseEvent>) => {
+    if (drag.suppressClick()) return
+    setOverlap(null)
+    if (event?.altKey && canvasRef.current) {
+      const ids = [...new Set([id, ...event.intersections.flatMap(hit => {
+        const hitId = pickId(hit.object)
+        return hitId ? [hitId] : []
+      })])]
+      if (ids.length > 1) {
+        const bounds = canvasRef.current.getBoundingClientRect()
+        setOverlap({x:Math.min(event.clientX-bounds.left,bounds.width-140),y:Math.min(event.clientY-bounds.top,bounds.height-100),ids})
+        return
+      }
+    }
+    if (interaction) {
+      if (interaction.tool === 'create_point' && event) place(event.clientX,event.clientY)
+      else interaction.pick(id)
+      return
+    }
+    setLocalSelection(id)
+    onObjectSelect?.(id, undefined, undefined, !!(event?.shiftKey || event?.ctrlKey || event?.metaKey))
+  }
+  const clearSelection = (event: MouseEvent) => {
+    if (interaction) { place(event.clientX,event.clientY); return }
     lastPointPress.current = null
     setLocalSelection(null)
+    setOverlap(null)
     onObjectSelect?.(null)
     setSelectedStartPoint(null)
     setHoverTarget(null)
   }
-  const remove = (id: string) => {
-    const message = `hãy xóa đối tượng "${id}" khỏi canvas`
-    if (onSendMessage) onSendMessage(message)
-    else onRemoveObject?.(id, message)
-    setLocalSelection(null)
-    onObjectSelect?.(null)
+
+  const startPointDrag = (event: ThreeEvent<PointerEvent>, point: CanvasPointTarget) => {
+    event.stopPropagation()
+    if (interaction || !canvasRef.current || selectedStartPoint) return
+    const bounds = canvasRef.current.getBoundingClientRect()
+    const anchor = new Vector3(...point3(point.position))
+    const normal = new Vector3(0, 0, 1)
+    const plane = new Plane().setFromNormalAndCoplanarPoint(normal, anchor)
+    const axis = new Vector3(Number(dragAxis === 'x'), Number(dragAxis === 'y'), Number(dragAxis === 'z'))
+    const raycaster = new Raycaster()
+    const pointerNdc = new Vector2()
+    const hit = new Vector3()
+    const offset = new Vector3()
+    const toWorld = (pointer: PointerEvent) => {
+      pointerNdc.set(2 * (pointer.clientX - bounds.left) / bounds.width - 1,
+        1 - 2 * (pointer.clientY - bounds.top) / bounds.height)
+      raycaster.setFromCamera(pointerNdc, event.camera)
+      const { ray } = raycaster
+      if (dragAxis === 'xy') return ray.intersectPlane(plane, hit)?.toArray() ?? null
+      const direction = ray.direction.dot(axis)
+      const denominator = 1 - direction * direction
+      if (denominator < 1e-6) return null
+      offset.subVectors(ray.origin, anchor)
+      const t = (offset.dot(axis) - direction * offset.dot(ray.direction)) / denominator
+      return hit.copy(anchor).addScaledVector(axis, t).toArray()
+    }
+    const initial = toWorld(event.nativeEvent)
+    if (!initial) return
+    const controls = controlsRef.current
+    if (drag.start(event.nativeEvent, point, pointer => {
+      const position = toWorld(pointer)
+      return position?.map((coordinate, index) => coordinate - initial[index] + point.position[index]) ?? null
+    }, () => { if (controls) controls.enabled = true })) {
+      if (controls) controls.enabled = false
+    }
   }
 
   return <div style={{width:'100%', height:'100%', position:'relative', background:'#F8FAFC'}}>
-    <Canvas ref={canvasRef} events={vertexEvents} camera={CAMERA_SETUP} onPointerMissed={clearSelection}>
+    <Canvas ref={canvasRef} events={vertexEvents} camera={CAMERA_SETUP} onPointerMissed={event => { if (!drag.suppressClick()) clearSelection(event) }}>
       <color attach="background" args={['#F8FAFC']}/>
       <ambientLight intensity={0.8}/>
       <directionalLight position={[5,8,5]} intensity={1}/>
-      {showGrid && <gridHelper args={[20,20,'#CBD5E1','#E2E8F0']} rotation={[Math.PI / 2, 0, 0]} raycast={() => {}} />}
+      {showGrid && <>
+        <mesh position={[0,0,-.002]} raycast={() => {}}>
+          <planeGeometry args={[20,20]} />
+          <meshBasicMaterial color="#c9d8ed" transparent opacity={.19} depthWrite={false} side={2} />
+        </mesh>
+        <gridHelper args={[20,20,'#c4d3e7','#d4deed']} rotation={[Math.PI / 2, 0, 0]} raycast={() => {}} />
+      </>}
       {showAxes && axes.map(({ label, point, color }) => <group key={label}>
         <Line points={[scale3(point, -1), point]} color={color} lineWidth={1.5} raycast={() => {}} />
-        <Html position={point} style={{ color, fontWeight: 700, pointerEvents: 'none' }}>{label}</Html>
+        <Html position={scale3(point,axisLabelOffset/axisLength)} style={{ color, fontWeight: 700, pointerEvents: 'none' }}>{label}</Html>
       </group>)}
-      {objects3D.map(item => <RenderObject key={item.id} item={item}
+      {objects3D.map(item => <RenderObject key={item.id} item={item} pointIds={standalonePoints}
         markedAngles={markedAngles}
-        selected={activeSelectedId === item.id}
-        lineExtensionLength={Math.max(view.radius * 6, 10)}
-        onSelect={() => select(item.id)} onRemove={() => remove(item.id)}/>)}
+        selected={activeSelectedId === item.id || !!selectionIds?.includes(item.id) || hoverId === item.id}
+        lineExtensionLength={Math.max(30, view.radius * 12)}
+        onSelect={event => select(item.id,event)} onHover={setHoverId}/>)}
+      {interaction?.preview.map(item => <RenderObject key={item.id} item={item} selected={false} ghost
+        markedAngles={[]} lineExtensionLength={Math.max(30, view.radius * 12)}/>)}
       {guides.flatMap(({faces}) => faces).map(face =>
         <mesh key={guideKey(face)} raycast={() => {}}>
           <bufferGeometry>
@@ -785,43 +894,47 @@ function Canvas3DView({
           </Html>
         </>
       )}
+      {drag.ghost && <mesh position={point3(drag.ghost)} raycast={() => {}}>
+        <sphereGeometry args={[.12, 12, 12]} />
+        <meshBasicMaterial color="#2563EB" opacity={.6} transparent />
+      </mesh>}
       {pointTargets.map(point => (
         <mesh
           key={`point-target-${pointReference(point)}`}
-          userData={{ connectionPoint: true }}
+          userData={{ connectionPoint: true, objectId:point.id }}
           position={point3(point.position)}
-          onPointerDown={(event) => event.stopPropagation()}
+          onPointerDown={event => startPointDrag(event, point)}
           onPointerOver={(event) => {
             event.stopPropagation()
             setHoverTarget(point)
+            setHoverId(point.id ?? null)
           }}
-          onPointerOut={() => setHoverTarget(null)}
-          onClick={(event) => handlePointClick(event, point)}
+          onPointerOut={() => { setHoverTarget(null); setHoverId(null) }}
+          onClick={event => { if (!drag.suppressClick()) handlePointClick(event, point) }}
         >
           <sphereGeometry args={[.16, 12, 12]} />
           <meshBasicMaterial transparent opacity={0} depthWrite={false} />
         </mesh>
       ))}
-      <OrbitControls ref={controlsRef} makeDefault/>
-      <FitCamera center={view.center} radius={view.radius} controlsRef={controlsRef}/>
+      <OrbitControls ref={controlsRef} makeDefault mouseButtons={{LEFT:pointerMode === 'select' ? MOUSE.PAN : MOUSE.ROTATE,MIDDLE:MOUSE.DOLLY,RIGHT:MOUSE.PAN}}/>
+      <FitCamera center={view.center} radius={view.radius} controlsRef={controlsRef} action={viewAction}/>
     </Canvas>
+    {overlap && <div className="vm-overlap" style={{left:overlap.x,top:overlap.y}} aria-label="Đối tượng trùng vùng">
+      {overlap.ids.map(id => <button key={id} onClick={() => select(id)}>{objects3D.find(item => item.id === id)?.object.label ?? id}</button>)}
+    </div>}
+    <label className="absolute bottom-3 right-3 rounded bg-white px-2 py-1 text-sm shadow">
+      Kéo theo{' '}
+      <select aria-label="Hướng kéo điểm 3D" value={dragAxis}
+        onChange={event => setDragAxis(event.target.value as typeof dragAxis)}>
+        <option value="xy">Mặt phẳng XY</option>
+        <option value="x">Trục X</option>
+        <option value="y">Trục Y</option>
+        <option value="z">Trục Z</option>
+      </select>
+    </label>
+    {drag.error && <button className="absolute bottom-14 right-3 rounded bg-red-50 px-3 py-2 text-sm text-red-800"
+      role="alert" onClick={drag.clearError}>{drag.error} ×</button>}
     {contextLost && <Canvas3DStatus message="Kết nối đồ họa 3D bị gián đoạn." onSwitchTo2D={onSwitchTo2D} />}
-    {!selectedStartPoint && pointTargets.length > 0 && (
-      <div style={{
-        position: 'absolute',
-        top: 12,
-        left: 12,
-        zIndex: 5,
-        padding: '5px 8px',
-        borderRadius: 6,
-        background: 'rgba(255,255,255,.9)',
-        color: '#64748B',
-        fontSize: 12,
-        pointerEvents: 'none',
-      }}>
-        Nhấp đúp vào một điểm để chọn điểm đầu, sau đó nhấp vào điểm khác để nối
-      </div>
-    )}
     {objects3D.length === 0 && <div style={{position:'absolute',left:0,right:0,top:'50%',textAlign:'center',color:'#94A3B8',pointerEvents:'none'}}>Chưa có đối tượng 3D</div>}
   </div>
 }

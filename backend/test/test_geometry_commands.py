@@ -11,6 +11,76 @@ class GeometryCommandsTests(unittest.TestCase):
     def run_commands(self, *commands):
         return run_geometry_commands(self.state, "construction", list(commands))
 
+    def test_chat_plans_projection_then_adjustable_square_pyramid(self):
+        from unittest.mock import patch
+        from controller import xuly_chatbot
+
+        def draw(message):
+            with patch.object(xuly_chatbot, "state_manager", self.state), patch.object(
+                xuly_chatbot, "llm_client", object(),
+            ):
+                return xuly_chatbot.xuly_thongtin(message, "construction")
+
+        result = draw(
+            "Vẽ mặt phẳng (P): z=0. Lấy M(2,3,5), dựng hình chiếu vuông góc H của M lên (P) và đoạn MH.",
+        )
+        projection = {obj["label"]: obj for obj in result["canvas"]["add"]}
+        self.assertEqual(projection["(P)"]["origin"][2], 0)
+        self.assertEqual(projection["H"]["position"], [2, 3, 0])
+        self.assertEqual(projection["MH"]["points"], [[2, 3, 5], [2, 3, 0]])
+
+        result = draw(
+            "Vẽ hình chóp S.ABCD có đáy ABCD là hình vuông cạnh 4. Gọi O là tâm đáy. "
+            "Đỉnh S nằm trên đường thẳng qua O vuông góc với đáy, có chiều cao ban đầu SO=5. "
+            "Cho phép thay đổi chiều cao SO. Vẽ các cạnh và đường cao SO.",
+        )
+        objects = result["canvas"]["add"]
+        solid = next(obj for obj in objects if obj["kind"] == "pyramid")
+        apex = next(obj for obj in objects if obj["label"] == "S")
+        center = next(obj for obj in objects if obj["label"] == "O")
+        height = next(obj for obj in objects if obj["label"] == "SO")
+        self.assertEqual(solid["base_order"], list("ABCD"))
+        base = [solid["vertices"][label] for label in solid["base_order"]]
+        self.assertEqual([[p[0] - base[0][0], p[1], p[2]] for p in base],
+                         [[0, 0, 0], [4, 0, 0], [4, 4, 0], [0, 4, 0]])
+        x, y, _ = center["position"]
+        self.assertEqual([x, y, 0], [base[0][0] + 2, 2, 0])
+        self.assertEqual(height["points"], [[x, y, 5], [x, y, 0]])
+        self.assertEqual(result["point_modes"][apex["id"]], "on_object")
+
+        delta = self.run_commands(dict(tool="move_point", points=[apex["id"]], coordinates=[x + 3, y - 2, 7]))
+        updated = {obj["id"]: obj for obj in delta["canvas"]["update"]}
+        self.assertEqual(updated[apex["id"]]["position"], [x, y, 7])
+        self.assertEqual(updated[solid["id"]]["vertices"]["S"], [x, y, 7])
+        self.assertEqual(updated[height["id"]]["points"], [[x, y, 7], [x, y, 0]])
+
+    def test_chat_projection_with_a_free_point_updates_when_dragged(self):
+        from unittest.mock import patch
+        from controller import xuly_chatbot
+
+        with patch.object(xuly_chatbot, "state_manager", self.state), patch.object(
+            xuly_chatbot, "llm_client", object(),
+        ):
+            result = xuly_chatbot.xuly_thongtin(
+                "Trong không gian Oxyz, vẽ mặt phẳng (P): z=0. Lấy điểm tự do M(2,3,5). "
+                "Dựng hình chiếu vuông góc H của M lên (P) và đoạn thẳng MH.",
+                "construction",
+            )
+        objects = {obj["label"]: obj for obj in result["canvas"]["add"]}
+        self.assertEqual(set(objects), {"(P)", "M", "H", "MH"})
+        self.assertEqual(objects["(P)"]["normal"], [0, 0, 1])
+        self.assertEqual(objects["H"]["position"], [2, 3, 0])
+        source, foot = objects["M"]["id"], objects["H"]["id"]
+        self.assertEqual(result["point_modes"][source], "free")
+        self.assertEqual(result["point_modes"][foot], "derived")
+        for position in ([0, 1, 7], [-4, 6, -3]):
+            delta = self.run_commands(dict(tool="move_point", points=[source], coordinates=position))
+            updated = {obj["id"]: obj for obj in delta["canvas"]["update"]}
+            projected = position[:2] + [0]
+            self.assertEqual(updated[foot]["position"], projected)
+            self.assertEqual(updated[objects["MH"]["id"]]["points"], [position, projected])
+            self.assertNotIn(objects["(P)"]["id"], updated)
+
     def test_right_triangle_is_constructed_from_references(self):
         result = self.run_commands(
             dict(tool="create_point", key="a", coordinates=[0, 0]),
@@ -117,6 +187,7 @@ class GeometryCommandsTests(unittest.TestCase):
             (cmd("create_hyperbola", "a", a=3, b=2, orientation="vertical"), "hyperbola", None),
             (cmd("create_parabola", "c", "horizontal", length=3), "paths", None),
             (cmd("create_plane", "a3 b3 d3"), "plane", None),
+            (cmd("create_plane_from_normal", origin=[1, 2, 3], normal=[0, 2, 0]), "plane", None),
             (cmd("create_parallel_plane", "z3", "xy"), "plane", None),
             (cmd("create_perpendicular_plane", "z3", "xy", normal=[1, 0, 0]), "plane", None),
             (cmd("intersect_line_plane", o="through xy"), "point", [2, 1, 0]),
@@ -156,6 +227,7 @@ class GeometryCommandsTests(unittest.TestCase):
             (cmd("create_graph_asymptotes", o="reciprocal"), "function", None),
             (cmd("create_graph_intersection", o="f1 f2"), "point", [1, 1]),
             (cmd("create_integral_region", o="f1 f2", x_range=[0, 2]), "area_between", None),
+            (cmd("mark_angle", "b a d"), "angle", None),
             (cmd("mark_right_angle", "b a c"), "angle", None),
             (cmd("mark_equal_segments", "a b c d"), "equal_segments", None),
             (cmd("highlight_object", o="triangle"), "update", "#ea580c"),
@@ -358,3 +430,265 @@ class GeometryCommandsTests(unittest.TestCase):
         self.assertEqual(result["results"][-1]["value"], 24)
 
 
+
+    def test_chat_draws_explicit_segment_and_midpoint_without_model_plan(self):
+        from unittest.mock import patch
+        from controller import xuly_chatbot
+
+        with patch.object(xuly_chatbot, "state_manager", self.state), patch.object(
+            xuly_chatbot.llm_client, "generate_json", side_effect=[
+                {"skills": ["construction"]},
+                {"geometry_commands": [{"tool": "create_segment", "points": [[0, 0], [6, 0]]}]},
+            ],
+        ) as generate:
+            response = xuly_chatbot.xuly_thongtin(
+                "Vẽ đoạn thẳng AB với A(0,0), B(6,0). Dựng trung điểm M của AB.",
+                "construction",
+            )
+        self.assertTrue(response["success"], response)
+        generate.assert_not_called()
+        a, b, segment, midpoint = response["canvas"]["add"]
+        self.assertEqual([(obj["label"], obj["position"]) for obj in (a, b, midpoint)],
+                         [("A", [0, 0]), ("B", [6, 0]), ("M", [3, 0])])
+        self.assertEqual(segment["point_ids"], {"A": a["id"], "B": b["id"]})
+        self.assertEqual(midpoint["dependencies"], [a["id"], b["id"]])
+
+    def test_explicit_segment_parser_respects_labels_order_and_request_scope(self):
+        from orchestrator.problem_context import plan_explicit_segment
+
+        plan = plan_explicit_segment(
+            "Vẽ đoạn A1 B′ với B′(-2.5; 4; 0) và A1(1;2;3), rồi dựng trung điểm N của B′ A1."
+        )
+        a, b, segment, midpoint = plan["geometry_commands"]
+        self.assertEqual((a["label"], a["coordinates"]), ("A1", [1, 2, 3]))
+        self.assertEqual((b["label"], b["coordinates"]), ("B′", [-2.5, 4, 0]))
+        self.assertEqual(segment["points"], ["@start", "@end"])
+        self.assertEqual(midpoint["points"], segment["points"])
+        for question in (
+            "Vẽ đoạn AB với A(0,0), C(6,0).",
+            "Vẽ đoạn AB với A(0,0), B(6,0). Dựng trung điểm M của AC.",
+            "Vẽ đoạn AB với A(0,0), B(6,0) và tính độ dài AB.",
+        ):
+            self.assertIsNone(plan_explicit_segment(question))
+
+    def test_chat_builds_three_altitudes_and_orthocenter(self):
+        from unittest.mock import patch
+        from controller import xuly_chatbot
+
+        with patch.object(xuly_chatbot, "state_manager", self.state), patch.object(
+            xuly_chatbot.llm_client, "generate_json", side_effect=[
+                {"skills": ["construction"]},
+                {"geometry_commands": [{"tool": "create_orthocenter", "points": ["A", "B", "C"], "label": "H"}]},
+            ],
+        ) as generate:
+            reply = xuly_chatbot.xuly_thongtin(
+                "Vẽ tam giác ABC bất kỳ. Dựng ba đường cao và trực tâm H.", "construction",
+            )
+        self.assertTrue(reply["success"], reply)
+        generate.assert_not_called()
+        by_label = {obj["label"]: obj for obj in reply["canvas"]["add"]}
+        triangle = by_label["ABC"]
+        center = by_label["H"]["position"]
+        visible = [obj for obj in reply["canvas"]["add"] if not obj.get("hidden")]
+        markers = {obj["point_ids"][obj["points"][1]]: obj for obj in visible if obj["kind"] == "angle"}
+        self.assertEqual(len(markers), 3)
+        self.assertTrue(all(marker["right_angle"] for marker in markers.values()))
+        altitudes = {
+            obj["geometry_command"]["points"][0]: obj for obj in visible if obj["kind"] == "line"
+        }
+        self.assertTrue(all(obj["extent"] == "segment" for obj in altitudes.values()))
+        self.assertEqual(set(altitudes), set(triangle["point_ids"].values()))
+        for name, point_id in triangle["point_ids"].items():
+            a, b = [value for label, value in triangle["coordinates"].items() if label != name]
+            altitude = altitudes[point_id]
+            vertex, direction_point = altitude["points"]
+            foot_id = altitude["geometry_command"]["points"][1]
+            self.assertEqual(markers[foot_id]["coordinates"][markers[foot_id]["points"][1]], direction_point)
+            facing_edge = [end - start for start, end in zip(a, b)]
+            direction = [end - start for start, end in zip(vertex, direction_point)]
+            to_center = [end - start for start, end in zip(vertex, center)]
+            self.assertAlmostEqual(sum(u * v for u, v in zip(facing_edge, direction)), 0)
+            self.assertAlmostEqual(sum(u * v for u, v in zip(facing_edge, to_center)), 0)
+            parameter = sum(u * (p - start) for u, p, start in zip(facing_edge, direction_point, a))
+            parameter /= sum(u * u for u in facing_edge)
+            self.assertGreater(parameter, 0)
+            self.assertLess(parameter, 1)
+
+    def test_altitudes_reuse_existing_obtuse_triangle_and_update_orthocenter(self):
+        from unittest.mock import patch
+        from controller import xuly_chatbot
+
+        initial = self.run_commands(
+            {"tool": "create_point", "key": "a", "label": "A", "coordinates": [1, 4]},
+            {"tool": "create_point", "key": "b", "label": "B", "coordinates": [-6, 2]},
+            {"tool": "create_point", "key": "c", "label": "C", "coordinates": [8, -1]},
+            {"tool": "create_triangle", "points": ["@a", "@b", "@c"], "label": "ABC"},
+            {"tool": "create_centroid", "points": ["@a", "@b", "@c"], "label": "G"},
+        )
+        a, _, _, triangle, centroid = initial["canvas"]["add"]
+        question = "Vẽ tam giác ABC bất kỳ. Dựng ba đường cao và trực tâm H."
+        with patch.object(xuly_chatbot, "state_manager", self.state), patch.object(
+            xuly_chatbot.llm_client, "generate_json", side_effect=AssertionError("Không cần LLM"),
+        ):
+            response = xuly_chatbot.xuly_thongtin(question, "construction")
+            repeat = xuly_chatbot.xuly_thongtin(question, "construction")
+        self.assertTrue(response["success"], response)
+        added = response["canvas"]["add"]
+        center, = [obj for obj in added if obj["label"] == "H"]
+        self.assertEqual(center["label"], "H")
+        self.assertGreater(center["position"][1], 4)
+        self.assertTrue(all(obj["kind"] != "polygon" for obj in added))
+        self.assertEqual(repeat["canvas"], {"add": [], "update": [], "remove": []})
+        self.assertEqual(self.state.get_object("construction", triangle["id"]), triangle)
+        self.assertEqual(self.state.get_object("construction", centroid["id"]), centroid)
+
+        moved = self.run_commands({"tool": "move_point", "points": [a["id"]], "coordinates": [2, 5]})
+        updated = {obj["id"]: obj for obj in moved["canvas"]["update"]}
+        self.assertNotEqual(updated[center["id"]]["position"], center["position"])
+        self.assertEqual(updated[center["id"]]["label"], "H")
+        heights = {obj["id"] for obj in added if obj["kind"] == "line" and not obj.get("hidden")}
+        markers = {obj["id"] for obj in added if obj.get("right_angle")}
+        self.assertTrue(heights | markers <= updated.keys())
+        self.assertTrue(all(updated[key]["extent"] == "segment" for key in heights))
+        self.assertTrue(all(updated[key]["right_angle"] for key in markers))
+
+    def test_right_triangle_uses_existing_vertex_as_orthocenter(self):
+        from unittest.mock import patch
+        from controller import xuly_chatbot
+
+        self.run_commands(
+            {"tool": "create_point", "key": "a", "label": "A", "coordinates": [0, 0]},
+            {"tool": "create_point", "key": "b", "label": "B", "coordinates": [4, 0]},
+            {"tool": "create_point", "key": "c", "label": "C", "coordinates": [0, 3]},
+            {"tool": "create_triangle", "points": ["@a", "@b", "@c"], "label": "ABC"},
+        )
+        with patch.object(xuly_chatbot, "state_manager", self.state), patch.object(
+            xuly_chatbot.llm_client, "generate_json", side_effect=AssertionError("Không cần LLM"),
+        ):
+            reply = xuly_chatbot.xuly_thongtin("Dựng ba đường cao và trực tâm H của tam giác ABC.", "construction")
+        self.assertTrue(reply["success"], reply)
+        self.assertIn("Trực tâm H trùng với đỉnh A", reply["message"]["content"])
+        visible = [obj for obj in reply["canvas"]["add"] if not obj.get("hidden")]
+        self.assertEqual(len([obj for obj in visible if obj["kind"] == "line" and obj["extent"] == "segment"]), 3)
+        self.assertEqual(len([obj for obj in visible if obj.get("right_angle")]), 2)
+        points = self.state.get_state("construction")["geometry_registry"]["point_labels"]
+        self.assertEqual(set(points), {"A", "B", "C", "D"})
+
+    def test_chat_shows_unsupported_tool_error_in_message(self):
+        from unittest.mock import patch
+        from controller import xuly_chatbot
+
+        with patch.object(xuly_chatbot, "state_manager", self.state), patch.object(
+            xuly_chatbot.llm_client, "generate_json", side_effect=[
+                {"skills": ["construction"]},
+                {"geometry_commands": [{"tool": "create_orthocenter", "points": ["A", "B", "C"]}]},
+            ],
+        ):
+            reply = xuly_chatbot.xuly_thongtin("Dựng trực tâm.", "construction")
+        self.assertFalse(reply["success"])
+        self.assertIn("create_orthocenter", reply["message"]["content"])
+        self.assertEqual(reply["canvas"]["add"], [])
+
+    def test_redrawing_altitudes_hides_previous_infinite_lines_and_reuses_h(self):
+        from unittest.mock import patch
+        from controller import xuly_chatbot
+
+        setup = [
+            {"tool": "create_point", "key": key, "label": key.upper(), "coordinates": xy}
+            for key, xy in zip("abc", ([0, 0], [6, 0], [2, 4]))
+        ]
+        setup.append({"tool": "create_triangle", "label": "ABC", "points": ["@a", "@b", "@c"]})
+        for i, (vertex, side) in enumerate(zip("abc", ("bc", "ac", "ab"))):
+            setup.extend((
+                {"tool": "create_line", "key": f"side{i}", "points": [f"@{name}" for name in side]},
+                {"tool": "set_visibility", "objects": [f"@side{i}"], "visible": False},
+                {"tool": "create_perpendicular_line", "key": f"height{i}", "label": f"Đường cao từ {vertex.upper()}",
+                 "points": [f"@{vertex}"], "objects": [f"@side{i}"]},
+            ))
+        setup.append({"tool": "create_line_intersection", "objects": ["@height0", "@height1"], "label": "H"})
+        before = self.run_commands(*setup)["canvas"]["add"]
+        center = next(obj for obj in before if obj["label"] == "H")
+        old_heights = {obj["id"] for obj in before if obj.get("geometry_command", {}).get("tool") == "create_perpendicular_line"}
+        with patch.object(xuly_chatbot, "state_manager", self.state):
+            reply = xuly_chatbot.xuly_thongtin("Dựng ba đoạn đường cao và trực tâm H của tam giác ABC.", "construction")
+        self.assertTrue(reply["success"], reply)
+        self.assertEqual({obj["id"] for obj in reply["canvas"]["update"] if obj.get("hidden")}, old_heights)
+        objects = self.state.get_state("construction")["canvas_objects"]
+        self.assertEqual([obj["id"] for obj in objects.values() if obj["label"] == "H"], [center["id"]])
+        self.assertEqual(len([obj for obj in reply["canvas"]["add"] if obj.get("right_angle")]), 3)
+
+    def test_chat_constructs_circle_point_and_tangent_without_invalid_perpendicular_plan(self):
+        from math import dist
+        from unittest.mock import patch
+        from controller import xuly_chatbot
+
+        question = "Vẽ đường tròn tâm O(0,0), bán kính 4. Lấy điểm A trên đường tròn và dựng tiếp tuyến d tại A."
+        with patch.object(xuly_chatbot, "state_manager", self.state), patch.object(
+            xuly_chatbot.llm_client, "generate_json", side_effect=[
+                {"skills": ["construction"]},
+                {"geometry_commands": [{"tool": "create_perpendicular_line", "points": ["O", "A"]}]},
+            ],
+        ) as generate:
+            reply = xuly_chatbot.xuly_thongtin(question, "construction")
+            repeat = xuly_chatbot.xuly_thongtin(question, "construction")
+        self.assertTrue(reply["success"], reply)
+        self.assertTrue(repeat["success"], repeat)
+        self.assertEqual(repeat["canvas"], {"add": [], "update": [], "remove": []})
+        generate.assert_not_called()
+        o, circle, a, tangent = reply["canvas"]["add"]
+        self.assertEqual((o["label"], o["position"]), ("O", [0, 0]))
+        self.assertEqual((circle["radius"], circle["dependencies"]), (4, [o["id"]]))
+        self.assertEqual(a["label"], "A")
+        self.assertAlmostEqual(dist(a["position"], o["position"]), 4)
+        self.assertEqual(tangent["label"], "d")
+        self.assertEqual(tangent["dependencies"], [a["id"], circle["id"]])
+        self.assertEqual(tangent["geometry_command"]["tool"], "create_tangent")
+
+        moved = self.run_commands({"tool": "move_point", "points": [a["id"]], "coordinates": [0, 8]})
+        updated = {obj["id"]: obj for obj in moved["canvas"]["update"]}
+        point = updated[a["id"]]["position"]
+        first, last = updated[tangent["id"]]["points"]
+        self.assertAlmostEqual(dist(point, o["position"]), 4)
+        self.assertEqual(first, point)
+        self.assertAlmostEqual(sum((x - origin) * (b - a) for x, origin, a, b in zip(point, o["position"], first, last)), 0)
+
+    def test_chat_shows_command_index_and_invalid_fields_when_planner_fails(self):
+        from unittest.mock import patch
+        from controller import xuly_chatbot
+
+        with patch.object(xuly_chatbot, "state_manager", self.state), patch.object(
+            xuly_chatbot.llm_client, "generate_json", side_effect=[
+                {"skills": ["construction"]},
+                {"geometry_commands": [{"tool": "create_perpendicular_line", "points": ["O", "A"]}]},
+            ],
+        ):
+            reply = xuly_chatbot.xuly_thongtin("Hãy dựng thêm một đường vuông góc.", "construction")
+        self.assertFalse(reply["success"])
+        message = reply["message"]["content"]
+        for detail in ("lập kế hoạch", "Lệnh #1", "invalid_input", "create_perpendicular_line",
+                       "`points` (cần tối đa 1 phần tử, nhận 2)", "`objects` (thiếu trường bắt buộc)"):
+            self.assertIn(detail, message)
+        self.assertEqual(reply["errors"][0]["command_index"], 0)
+        self.assertEqual(reply["canvas"], {"add": [], "update": [], "remove": []})
+
+    def test_chat_reports_runtime_tangent_failure_and_rolls_back(self):
+        from unittest.mock import patch
+        from controller import xuly_chatbot
+
+        with patch.object(xuly_chatbot, "state_manager", self.state), patch.object(
+            xuly_chatbot.llm_client, "generate_json", side_effect=[
+                {"skills": ["construction"]},
+                {"geometry_commands": [
+                    {"tool": "create_point", "key": "center", "label": "O", "coordinates": [0, 0]},
+                    {"tool": "create_circle", "key": "circle", "points": ["@center"], "radius": 4},
+                    {"tool": "create_point", "key": "inside", "label": "A", "coordinates": [1, 0]},
+                    {"tool": "create_tangent", "points": ["@inside"], "objects": ["@circle"]},
+                ]},
+            ],
+        ):
+            reply = xuly_chatbot.xuly_thongtin("Dựng thử tiếp tuyến tại A với hình này.", "construction")
+        self.assertFalse(reply["success"])
+        message = reply["message"]["content"]
+        for detail in ("dựng hình", "Lệnh #4", "create_tangent", "no_unique_solution", "Điểm trong đường tròn"):
+            self.assertIn(detail, message)
+        self.assertEqual(self.state.get_state("construction")["canvas_objects"], {})

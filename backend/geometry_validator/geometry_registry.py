@@ -191,7 +191,8 @@ def build_registry(objects, previous=None):
                 "provenance": provenance(control, legacy=not obj.get("point_ids")), "control": control,
             })
             if key == point_id and obj.get("kind") == "point":
-                entry.update(label=name, coordinates=coords)
+                entry.update(label=name, coordinates=coords, control=control,
+                             provenance=provenance(control, legacy=not obj.get("point_ids")))
             if key not in entry["object_ids"]:
                 entry["object_ids"].append(key)
             entry["group_ids"] = list(dict.fromkeys([*entry["group_ids"], *group_ids]))
@@ -336,7 +337,7 @@ def propagate_coordinates(objects, registry, changed, solver):
     """Evaluate constructions by ID and project the resulting coordinates to Canvas objects."""
     from .geometry_model import apply_point_coordinates
 
-    affected = dependency_closure(registry["dependents"], changed)
+    affected = dependency_closure(registry["dependents"], set(changed) | related_objects(registry, changed))
     specs = {
         key: spec for key, spec in registry["constructions"].items() if key in affected
     }
@@ -355,9 +356,7 @@ def propagate_coordinates(objects, registry, changed, solver):
             raise ValueError("Không thể cập nhật phép dựng: " + "; ".join(result.get("errors", [])))
         values.update(result["computed_points"])
     updates = {}
-    for key in objects:
-        if key not in registry["objects"]:
-            continue
+    for key in sorted(related_objects(registry, values)):
         local = {
             name: values[point_id] for name, point_id in registry["objects"][key]["point_ids"].items()
             if point_id in values

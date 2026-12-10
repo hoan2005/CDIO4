@@ -20,7 +20,12 @@ from .planning_skills import (
     validate_skill_selection,
 )
 from .prompt import build_orchestrator_user_prompt
-from .problem_context import ContextError, retrieve_context, scoped_context, point_candidates
+from .problem_context import (
+    ContextError, plan_adjustable_square_pyramid, plan_circle_tangent, plan_cube_diagonals,
+    plan_explicit_segment, plan_fixed_segment, plan_horizontal_projection, plan_intersecting_lines, plan_quadrilateral,
+    plan_triangle_altitudes, point_candidates,
+    retrieve_context, scoped_context,
+)
 from geometry_validator.geometry_registry import NameManager, build_registry
 from geometry_validator.geometry_commands import GeometryCommandError, validate_commands
 from .square_pyramid_volume import plan_square_pyramid_volume
@@ -936,7 +941,19 @@ class Orchestrator:
         if not isinstance(user_message, str) or not user_message.strip():
             raise ValueError("user_message không được để trống.")
 
+        if segment_plan := plan_explicit_segment(user_message):
+            return validate_plan(segment_plan)
+
         state = state or {}
+        construction = (
+            plan_fixed_segment(user_message, state) or plan_quadrilateral(user_message, state)
+            or plan_triangle_altitudes(user_message, state) or plan_circle_tangent(user_message, state)
+            or plan_intersecting_lines(user_message, state) or plan_cube_diagonals(user_message, state)
+            or plan_horizontal_projection(user_message, state) or plan_adjustable_square_pyramid(user_message, state)
+        )
+        if construction:
+            plan = validate_plan(construction) if "geometry_commands" in construction else {"tasks": []}
+            return {**plan, "_canvas_confirmation": construction["canvas_confirmation"]}
         if "_turn_context" not in state:
             try:
                 state = {**state, "_turn_context": retrieve_context(user_message, state)}

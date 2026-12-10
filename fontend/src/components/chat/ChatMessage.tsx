@@ -4,6 +4,7 @@ import remarkMath from 'remark-math'
 import remarkGfm from 'remark-gfm'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
+import AnswerCanvasContext from './AnswerCanvasContext'
 import AttachmentPreview from './AttachmentPreview'
 
 import { formatChatMathMarkdown } from '@/utils/chatMathMarkdown'
@@ -159,6 +160,7 @@ export default function ChatMessage({
               >
                 {formatChatMathMarkdown(message.content, !isUser)}
               </ReactMarkdown>
+              {message.canvasContext && <AnswerCanvasContext context={message.canvasContext} />}
               {message.answer_validation && (
                 <ValidationSummary report={message.answer_validation} />
               )}

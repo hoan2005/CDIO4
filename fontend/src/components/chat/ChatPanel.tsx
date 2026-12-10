@@ -148,7 +148,7 @@ export default function ChatPanel() {
 
         {messages.length === 0 && (
 
-          <div
+          <div className="vm-chat-empty"
             style={{
               height: '100%',
               display: 'flex',
@@ -193,8 +193,7 @@ export default function ChatPanel() {
                 }}
               >
                 Hãy đặt câu hỏi về Toán học.
-                AI có thể giải thích và trực quan hóa
-                nội dung trên bảng bên cạnh.
+                Hỏi về đề bài hoặc các hình đang chọn trên Canvas.
               </div>
 
             </div>

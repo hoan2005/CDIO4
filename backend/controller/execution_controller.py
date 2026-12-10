@@ -421,20 +421,9 @@ class ExecutionController:
             ).get("points", {}):
                 raise ValueError(f"Không tìm thấy đối tượng: {target_id}")
 
-            # Hợp đồng API giả định:
-            # remove_object(state, object_id) -> object đã xóa
             conversation_id = state.get("conversation_id")
-            dependent_ids = self.state_manager.get_dependent_object_ids(
-                conversation_id, target_id
-            )
-            target_ids = [target_id, *dependent_ids]
-            removed = None
-            for object_id in target_ids:
-                if object_id not in (state.get("canvas_objects") or {}):
-                    continue
-                removed_object = self.state_manager.remove_object(conversation_id, object_id)
-                if object_id == target_id:
-                    removed = removed_object
+            removed_objects = self.state_manager.delete_geometry(conversation_id, target_id)
+            for object_id in removed_objects:
                 (state.get("canvas_objects") or {}).pop(object_id, None)
                 canvas_changes["remove"].append(object_id)
 
@@ -442,8 +431,8 @@ class ExecutionController:
                 "task_id": task["id"],
                 "status": "success",
                 "operation": operation,
-                "result": removed,
-                "removed_ids": [key for key in target_ids if key in canvas_changes["remove"]],
+                "result": removed_objects.get(target_id),
+                "removed_ids": list(removed_objects),
             }
 
         result = execution_result["result"]

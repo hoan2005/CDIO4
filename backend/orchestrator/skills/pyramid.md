@@ -1,5 +1,12 @@
 ## Hình chóp (pyramid)
 
+- Trong Construction Plan, `create_square` chỉ dựng hình vuông 2D từ hai
+  điểm nguồn. `generated_labels` đặt tên cho hai đỉnh được sinh thêm. Với
+  đáy vuông trong 3D, dựng bốn đỉnh đáy 3D rồi lấy `create_midpoint` của
+  hai đỉnh đối diện để có tâm O. Với đỉnh S thay đổi theo chiều cao, dựng
+  đường thẳng vuông góc đáy qua O và dùng `create_point_on_object` để đặt S
+  trên đường. Dùng `create_pyramid` với bốn đỉnh đáy rồi S, và
+  `create_segment` với hai điểm S, O đã dựng.
 - Dùng `draw_pyramid` trong 3D. `vertices` phải gồm tất cả đỉnh đáy và
   đúng một đỉnh chóp. `base_order` gồm các đỉnh đáy theo thứ tự quanh
   biên. Dùng `apex_name` để nhắc lại tên đỉnh chóp.

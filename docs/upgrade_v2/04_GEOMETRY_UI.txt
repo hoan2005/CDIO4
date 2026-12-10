@@ -1,0 +1,156 @@
+VISUALMATH V2 | GIAI ĐOẠN 04 · KHÔNG GIAN DỰNG HÌNH 2D VÀ 3D
+10/12/2026 · UTF-8
+
+01. Phạm vi và nguồn tham khảo
+
+a1.svg và a2.svg là mẫu bố cục giao diện. Thiết kế dùng cụm công cụ bên
+trái, Canvas ở trung tâm, bảng đối tượng và Chat AI ở bên phải. VisualMath
+dùng biểu trưng Sigma, tông xanh và bộ biểu tượng hình học riêng.
+Các chữ trong SVG là nhãn minh họa. Yêu cầu triển khai lấy từ tin nhắn
+Phase 04 và quy ước báo cáo tại docs/upgrade_v2. Workspace không có
+tệp Master Prompt độc lập để đối chiếu.
+
+02. Giao diện và thao tác bàn phím, chuột
+
+- Thanh Canvas chuyển 2D/3D, mở hoặc thu công cụ và bảng đối tượng,
+  Hoàn tác/Làm lại, chuyển trục, lưới hoặc mặt phẳng Oxy, khung vừa
+  hình, đặt lại góc nhìn, toàn màn hình và thu Canvas.
+- Kéo thanh phân cách để thay đổi chiều rộng Chat AI. Thanh này có
+  thể lấy tiêu điểm và dùng phím mũi tên. Đổi độ rộng hai bảng hình
+  học bằng tay nắm ở góc dưới. Ngữ cảnh và Thuộc tính có thể thu gọn
+  riêng. Điện thoại chuyển giữa Hình học và Chat AI ở thanh đầu.
+- Chọn & kéo để kéo vùng trong 2D. Shift hoặc Ctrl/Cmd để chọn nhiều.
+  Alt + nhấp đối tượng chồng hình để mở danh sách dưới con trỏ. Có
+  thể chọn từng hàng trong bảng Đối tượng, kể cả hình đang ẩn.
+- Di chuyển dùng kéo nền và cuộn chuột. Trong 3D, Xoay dùng nút trái
+  để xoay và nút phải để pan. Chọn hướng kéo Oxy, X, Y hoặc Z.
+  Ctrl/Cmd+Z hoàn tác, Ctrl/Cmd+Shift+Z hoặc Ctrl/Cmd+Y làm lại.
+- Bảng Thuộc tính đổi tên, màu, độ dày, độ đậm và nhãn. Ẩn/hiện
+  bằng biểu tượng con mắt. Xóa theo đối tượng được chọn.
+
+03. Trạng thái dựng hình và kiến trúc
+
+IDLE → SELECT_INPUTS → PREVIEW → CONFIRM → EXECUTE → COMPLETE.
+Canvas và form dùng cùng ID đầu vào. Có thể bấm trực tiếp vào điểm
+hoặc đối tượng phù hợp, hay chọn từ danh sách để phân biệt hình gần
+nhau. Điểm tự do được đặt bằng tọa độ hoặc bằng chuột (trên Oxy ở 3D).
+Đường tròn tâm–điểm 2D có nét đứt theo con trỏ sau khi chọn tâm.
+Đường tròn biết bán kính dùng form nhập. Trung điểm hiển thị bản
+xem trước sau khi chọn đủ hai điểm. Esc hủy bước chuẩn bị hoặc xem
+trước. Một lệnh đã gửi để thực thi có thể hoàn tác sau khi hoàn thành.
+
+POST /geometry/preview chạy cùng Geometry Engine và kiểm tra revision.
+Transaction luôn phục hồi trạng thái Canvas, bỏ kết quả lịch sử và trả
+delta để vẽ bản xem trước. POST /geometry/commands chỉ được gọi khi
+xác nhận. Khi revision đổi, bản xem trước cũ mất hiệu lực. Backend
+đặt tên điểm, ghi ID và dependency theo cơ chế Phase 03. Các thao tác
+trực tiếp dùng API hình học. Kiểm thử chặn luồng LLM khi dựng hình.
+
+04. Tool coverage
+
+Danh mục lấy từ GET /geometry/tools. Registry có 87 phép dựng, đo và
+chỉnh sửa, trong đó 67 phù hợp 2D và 61 phù hợp 3D. Hai số giao nhau
+do nhiều phép dựng có cả hai chế độ. Các thao tác UI và lệnh chỉnh
+sửa đối tượng trong bảng Thuộc tính nằm ngoài số đếm này.
+
+2D
+- Cơ bản, Chỉnh sửa, Điểm và Dựng hình. Chọn/kéo, điểm, trung điểm,
+  trọng tâm, giao, hình chiếu, đường vuông góc, song song, trung trực,
+  phân giác, tiếp tuyến, tô nổi và ẩn/hiện.
+- Đo lường, Đường, Đường tròn và Đa giác. Đo độ dài/góc/chu vi/diện
+  tích, ký hiệu góc thường/góc vuông/đoạn bằng nhau, đoạn/tia/vector,
+  đường tròn theo tâm/điểm/bán kính/ba điểm, đường tròn nội tiếp,
+  cung, nửa đường tròn, hình quạt, tam giác và đa giác theo dữ kiện.
+- Conic, Biến đổi, Hàm số & đồ thị. Elip, hyperbol, parabol, phép biến
+  đổi điểm/hình, đồ thị, tiếp tuyến, tiệm cận, giao và miền tích phân.
+
+3D
+- Cơ bản, Chỉnh sửa, Điểm, Đường & đa giác. Chọn/kéo, xoay, điểm,
+  trung điểm, đoạn/tia/vector, đường liên quan, đa giác và tam giác.
+- Khối hình học, Mặt phẳng, Đường tròn và Giao. Hình chóp, chóp đều,
+  tứ diện, lập phương, lăng trụ, hộp chữ nhật, cầu, nón, trụ. Mặt
+  phẳng theo 3 điểm hoặc pháp tuyến, song song và vuông góc. Đường
+  tròn 3D, giao đường–mặt, giao hai mặt phẳng và thiết diện đa diện
+  lồi. Các phép dựng theo pháp tuyến cần nhập đủ 3 thành phần.
+- Đo lường và Biến đổi. Đo khoảng cách, góc, diện tích, thể tích,
+  ký hiệu hình học và phép biến đổi theo điểm/tâm/trục/mặt phẳng.
+
+Chưa hỗ trợ trong UI hoặc engine
+- Dựng tập hợp quỹ tích, vẽ tự do, biến trượt điều khiển tham số,
+  nhập biểu thức đại số tổng quát, mặt cong tùy ý và giao hai mặt
+  cong 3D tổng quát.
+- Kéo chọn vùng trong 3D. Nhấn giữ có vai trò điều hướng camera
+  trên thiết bị cảm ứng. Menu phân giải hình chồng dùng Alt + nhấp
+  bằng chuột hoặc chọn theo hàng trong bảng Đối tượng.
+- Bắt chính xác đối tượng hiện có bằng vùng nhận chọn. Điểm
+  tự do không tự chuyển thành điểm có ràng buộc khi bấm vào đường.
+  Dùng phép Điểm trên đường/đường tròn và tham số khi cần ràng buộc.
+- Nét khuất theo độ sâu áp dụng cho chóp, lập phương và lăng trụ.
+  Mặt cầu, nón, trụ dùng bộ vẽ mặt cong hiện có. Bản xem trước
+  theo con trỏ trước khi chọn hết đầu vào tập trung vào nhóm điểm
+  và các phép đơn giản trong 2D. Các công cụ khác xem trước theo
+  kết quả của Geometry Engine khi đủ đầu vào.
+
+05. Chất lượng biểu diễn
+
+Nhãn điểm 2D thử nhiều vị trí theo pixel để tránh chồng và mép
+Canvas. 3D loại nhãn đỉnh lặp với điểm riêng. Phối hợp vùng tô
+trong suốt, nét đường phụ đứt và nét khuất theo depth test. Ký
+hiệu góc và đoạn bằng được render theo tọa độ gốc. Khung vừa
+hình và đặt lại góc nhìn chỉ thay đổi camera/viewport.
+
+06. Chat, ngữ cảnh bài toán và lời giải
+
+Chọn nhiều hình hoặc đính kèm từ bảng Ngữ cảnh/Chat. Các chip
+theo ID giữ nguyên phạm vi khi chuyển chế độ. Lời giải hiển thị phiên
+bản Canvas tại thời điểm gửi. Nhấn chip đối tượng hoặc bước dựng để
+làm nổi đối tượng và các đầu vào liên quan. Nhãn trong văn bản được
+ánh xạ khi khớp duy nhất trong phạm vi. Khi đối tượng liên quan đổi
+tọa độ hoặc bị xóa, lời giải được đánh dấu cần tính lại. Vẫn dùng
+luồng chat, ảnh, ghi âm và Markdown toán học hiện có. Bản checkout
+này không có mã hoặc điểm vào phát video Manim để chạy nghiệm thu.
+
+07. Bằng chứng hình ảnh
+
+docs/upgrade_v2/screenshots/
+- 04-before-2d.png và 04-after-2d.png. Cùng tam giác, trung điểm,
+  đường phụ và đường tròn. Hình chụp trên Chrome 1360 × 763.
+- 04-before-3d.png và 04-after-3d.png. Cùng hình chóp S.ABCD với
+  tọa độ gốc. Ảnh sau thể hiện cạnh khuất bằng nét đứt.
+- 04-after-mobile.png. Canvas 2D, 390 × 844, bảng bên thu gọn.
+
+08. Kiểm thử
+
+- cd fontend && npm run build
+- cd fontend && node --test tests/*.test.mjs
+- cd backend && ../.venv/bin/python -m unittest discover -s test -p test_geometry_ui.py
+- Khi Vite và backend chạy tại localhost:5173/8000, từ thư mục gốc
+  chạy node fontend/tests/geometry-workspace-browser.mjs. Chrome có
+  thể được chỉ định bằng CHROME_BIN. Biến VISUALMATH_SCREENSHOTS
+  cho phép lưu ảnh cảnh kiểm thử trình duyệt bổ sung.
+- Browser dùng geometry API thật và fixture NDJSON cho câu trả lời
+  AI. Fixture kiểm tra payload nhiều ID, chip, bước dựng và trạng
+  thái cần tính lại mà không cần khóa API.
+
+Kết quả lượt kiểm tra
+- Frontend build và bốn tệp kiểm thử Node đạt. Vite còn cảnh báo
+  bundle lớn đã có ở bản trước.
+- Browser Chrome đạt trên 1360 × 763, 1024 × 768, 768 × 900 và
+  390 × 844. Dựng điểm, trung điểm, tam giác, đường tròn và hình
+  chóp qua toolbar. Kiểm tra kéo điểm hai chế độ, vùng chọn,
+  đối tượng chồng, lịch sử, khung vừa, pan/zoom/xoay, chuyển chế độ,
+  thuộc tính và ngữ cảnh Chat.
+- Backend ngoại tuyến chạy 232 ca, 226 đạt, 3 skip. Ba ca còn lỗi
+  thuộc bộ kiểm định lời giải baseline cho nghiệm đa thức phức,
+  họ nghiệm lượng giác và tập nghiệm đa thức bị thiếu.
+  Kiểm thử geometry registry và ba regression Phase 04 đạt.
+
+09. Tệp tác động và rollback
+
+Frontend cập nhật App, CanvasPanel và hai renderer, toolbar theo
+registry và inspector, CSS workspace, dịch vụ API, store và thành
+phần Chat dùng Canvas. Backend cập nhật route geometry, transaction
+xem trước, lệnh style và đánh dấu góc. Không có migration dữ liệu.
+Rollback cùng nhóm API và UI Phase 04. Các kiểu hiển thị mới chỉ là
+metadata tùy chọn. Dữ liệu hình học của các bản cũ vẫn dùng ID và
+tọa độ hiện có.

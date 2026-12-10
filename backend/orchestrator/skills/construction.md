@@ -23,6 +23,19 @@
   bộ dựng Python tính tọa độ phụ thuộc. Tham chiếu điểm nguồn bằng ID trong
   `points`, đối tượng nguồn bằng ID trong `objects`, và kết quả lệnh trước
   bằng `@key`.
+- Với đầu mút mới đã cho tọa độ, tạo từng điểm bằng `create_point` với
+  `key` và `coordinates`. Sau đó dùng cùng hai chuỗi `@key` trong
+  `points` của `create_segment` và `create_midpoint`.
+- Với đường cao của tam giác, dùng `create_projection` để tìm chân trên
+  đường thẳng chứa cạnh đối diện. Vẽ `create_segment` từ đỉnh đến chân và
+  dùng `mark_right_angle` với thứ tự đỉnh, chân, một điểm trên cạnh đối diện.
+  Có thể ẩn đường thẳng phụ và dùng `show_extension` cho phần cạnh kéo dài.
+  Với trực tâm, dùng `create_intersection` qua hai cặp đỉnh và chân.
+  Nếu tam giác vuông, dùng chính ID đỉnh góc vuông khi chân hoặc trực tâm
+  trùng với đỉnh đó.
+- Với tiếp tuyến tại A trên đường tròn, dùng `create_point_on_circle` để
+  lấy A nếu A chưa có, rồi dùng `create_tangent` với ID A trong `points`
+  và ID đường tròn trong `objects`.
 - Tam giác vuông tại A từ A, B đã có dùng `create_right_triangle`; `length`
   là AC. Có thể ghép `create_line`, `create_perpendicular_line`,
   `create_point_on_object` và `create_triangle` khi người dùng yêu cầu hiển thị

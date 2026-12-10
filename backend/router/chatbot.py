@@ -49,17 +49,26 @@ def gui_chatbot(data: ChatRequest):
 
 
 def _run_chat(data: ChatRequest, on_progress=None):
-    with trace_llm(on_progress) as trace:
-        if data.image or data.audio:
-            result = chat_with_media(data)
-        else:
-            result = xuly_chatbot.xuly_thongtin(
-                data.message, data.conversation_id, response_mode=data.response_mode,
-                **({"selected_object_ids": data.selected_object_ids} if data.selected_object_ids is not None else {}),
-            )
-        if trace.models:
-            result["message"]["llm_models"] = trace.models
-        return result
+    try:
+        with trace_llm(on_progress) as trace:
+            if data.image or data.audio:
+                result = chat_with_media(data)
+            else:
+                result = xuly_chatbot.xuly_thongtin(
+                    data.message, data.conversation_id, response_mode=data.response_mode,
+                    **({"selected_object_ids": data.selected_object_ids} if data.selected_object_ids is not None else {}),
+                )
+            if trace.models:
+                result["message"]["llm_models"] = trace.models
+            return result
+    finally:
+        conversation_id = data.conversation_id or xuly_chatbot.DEFAULT_CONVERSATION_ID
+        state = xuly_chatbot.state_manager.get_state(conversation_id)
+        print(json.dumps({
+            "conversation_id": conversation_id,
+            "canvas_revision": state["canvas_revision"],
+            "canvas_objects": state["canvas_objects"],
+        }, ensure_ascii=False, indent=2), flush=True)
 
 
 @router_chat.post("/chat/stream")
@@ -76,9 +85,12 @@ async def stream_chat(data: ChatRequest):
             publish("result", result)
         except HTTPException as exc:
             publish("error", {"status": exc.status_code, "detail": exc.detail})
-        except Exception:
+        except Exception as exc:
             logger.exception("Lỗi xử lý chat")
-            publish("error", {"status": 500, "detail": "Không thể xử lý câu hỏi."})
+            publish("error", {
+                "status": 500,
+                "detail": f"Lỗi xử lý chat [internal_error]. Loại lỗi {type(exc).__name__}. Xem traceback trong terminal backend.",
+            })
 
     async def stream():
         task = asyncio.create_task(run_in_threadpool(worker))
@@ -166,6 +178,11 @@ def connect_canvas_points(data: ConnectCanvasPointsRequest):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router_chat.get("/geometry/canvas/{conversation_id}")
+def geometry_canvas(conversation_id: str):
+    return xuly_chatbot.state_manager.canvas_metadata(conversation_id, include_objects=True)
+
+
 @router_chat.get("/geometry/tools")
 def geometry_tools():
     return [tool.describe() for tool in TOOLS.values()]
@@ -173,9 +190,18 @@ def geometry_tools():
 
 @router_chat.post("/geometry/commands", response_model=GeometryCommandResponse, response_model_exclude_none=True)
 def execute_geometry_commands(data: GeometryCommandRequest):
+    return _geometry_response(data, preview=False)
+
+
+@router_chat.post("/geometry/preview", response_model=GeometryCommandResponse, response_model_exclude_none=True)
+def preview_geometry_commands(data: GeometryCommandRequest):
+    return _geometry_response(data, preview=True)
+
+
+def _geometry_response(data, *, preview):
     try:
         return run_geometry_commands(
-            xuly_chatbot.state_manager, data.conversation_id, data.commands, data.expected_revision,
+            xuly_chatbot.state_manager, data.conversation_id, data.commands, data.expected_revision, preview=preview,
         )
     except GeometryCommandError as exc:
         code = {"object_not_found": 404, "revision_conflict": 409}.get(exc.code, 422)
