@@ -1,0 +1,286 @@
+VISUALMATH V2 | GIAI ĐOẠN 02 · GEOMETRY CONSTRUCTION ENGINE
+09/12/2026 · UTF-8
+
+01. Mục tiêu
+
+Dựng, đo và biến đổi hình bằng các công cụ Python xác định, sử dụng ID
+Phase 01. Toolbar, API, chatbot và kiểm thử dùng chung Geometry Command.
+LLM hỗ trợ lập kế hoạch khi người dùng nhập bằng ngôn ngữ tự nhiên.
+
+02. Hiện trạng trước khi sửa
+
+Đã có ConstructionSolver cho một số phép dựng điểm, pipeline ràng buộc,
+Geometry Registry theo ID, các handler vẽ hình và bộ đồ thị SymPy.
+Canvas có nối hai điểm, xóa và các thao tác camera. Chatbot thực thi
+tasks do planner đưa ra, trong đó nhiều hình nhận tọa độ ứng viên.
+Chưa có danh mục công cụ công khai với input/output schema và giao dịch
+dựng hình dùng chung cho toolbar, API và chatbot.
+
+03. Nguyên nhân
+
+- Hợp đồng của planner, handler vẽ và API nối điểm được thiết kế riêng.
+  Các trường về số chiều, kiểu tham chiếu và điều kiện suy biến nằm rải
+  rác trong từng đường thực thi.
+- Một số handler nhận vị trí đỉnh đã tính. Vì vậy planner có thể phải
+  cung cấp tọa độ cho hình mà quan hệ và tham số đủ để Python dựng trực tiếp.
+- Hàm tương thích recompute_dependents đưa toàn bộ phép dựng vào solver.
+  Ca baseline thay đổi A kích hoạt cả M phụ thuộc A và N độc lập.
+- Trình vẽ đã hỗ trợ các kiểu hình cũ nhưng thiếu biểu diễn tia, vector
+  có mũi tên và các đường lấy mẫu dùng chung cho cung, conic và khai triển.
+
+04. Phương án và lý do
+
+Dùng lại StateManager, Geometry Registry, ConstructionSolver và các hàm
+đồ thị. Hai tệp mới cung cấp hợp đồng với 85 công cụ và bộ tính các phép
+dựng còn thiếu. Công thức vector, hình học phẳng/không gian và đại số
+được dùng khi đầu vào xác định nghiệm. Tọa độ do bộ dựng tính và kiểm
+tra kiểu, miền giá trị, điều kiện loại hình, trùng điểm trước khi commit.
+
+GeometrySolverPipeline và các adapter solver hiện có tiếp tục xử lý
+kế hoạch cũ cần giải đồng thời nhiều ràng buộc. Geometry Command thực
+thi tập lệnh xác định và không gọi LLM coordinate repair. Quan hệ do
+công thức sinh được lưu với method=construction_formula trong
+construction_constraints, kèm ID nguồn, ID kết quả và tham số. Các
+quan hệ này không được gắn verified hoặc chuyển tự động thành các
+ràng buộc có thể tối ưu bằng SciPy. Hệ ràng buộc độc lập vẫn đi pipeline cũ.
+
+05–06. Tệp và ký hiệu thay đổi
+
+Tạo mới
+- backend/geometry_validator/geometry_commands.py. GeometryTool, TOOLS,
+  CommandHeader, CommandResult, GeometryCommandRequest, GeometryCanvasDelta,
+  GeometryCommandResponse, validate_commands, run_geometry_commands,
+  refresh_command_dependents. Manifest gồm schema riêng, số chiều, kiểu
+  và thứ tự tham chiếu, quan hệ, điều kiện, kiểm tra và mã lỗi.
+- backend/geometry_validator/geometry_tool_math.py. GeometryCommandError,
+  compute, named_polygon, circumcircle, incircle, solid_section, measure,
+  transform, transform_object và graph. Tái dùng các phép dựng sẵn có
+  qua solve_point và bộ lấy mẫu đồ thị qua draw_function/draw_area_between.
+- backend/test/test_geometry_commands.py. GeometryCommandsTests, gồm
+  ma trận registry và kiểm thử tích hợp.
+- fontend/src/components/canvas/GeometryToolbar.tsx. GeometryToolbar và
+  FieldInput dựng form tiếng Việt từ schema API.
+- fontend/tests/geometry-toolbar.test.mjs. Hai test độc lập của toolbar.
+- docs/upgrade_v2/02_GEOMETRY_ENGINE.txt. Báo cáo này.
+
+Sửa
+- backend/router/chatbot.py. Thêm geometry_tools và
+  execute_geometry_commands qua GET /geometry/tools và POST /geometry/commands.
+- backend/controller/xuly_chatbot.py. xuly_thongtin điều phối Construction
+  Plan, ghi ProblemContext, trả CanvasDelta và tính lại hậu duệ của nguồn
+  đã sửa qua đường chat cũ. connect_canvas_points gọi create_segment sau
+  bước phân giải ID hoặc tên duy nhất của hợp đồng cũ.
+- backend/orchestrator/orchestrator.py. validate_plan và Orchestrator.create_plan
+  nhận Construction Plan geometry_commands dành cho yêu cầu dựng/đo hình.
+- backend/orchestrator/planning_skills.py và skills/construction.md.
+  build_planner_prompt ghép chữ ký và vai trò của tham chiếu từ registry.
+  Skill hướng dẫn phép dựng theo ID và cách xin hướng khi đề thiếu dữ kiện.
+- backend/geometry_validator/geometry_model.py. recompute_dependents thu hẹp
+  phép dựng theo dependency closure cho dữ liệu cũ.
+- backend/geometry_validator/geometry_registry.py. build_registry chỉ lập ID
+  cạnh hữu hạn cho đoạn hoặc cạnh đa giác, một tia có hướng nhưng không có
+  độ dài hữu hạn.
+- backend/state/state_manager.py. get_dependent_object_ids nhận cạnh phụ
+  thuộc từ Geometry Command và điểm được tạo bên trong đối tượng.
+- fontend/src/services/chatService.ts. geometryTools và runGeometryCommand.
+- fontend/src/store/useAppStore.ts. runGeometryCommand, wrapObjects và
+  updateCanvasObjects áp dụng delta và thay đổi hiển thị do backend gửi.
+- fontend/src/types/index.ts. GeometryTool, GeometryField, GeometryCommand,
+  GeometryResult, CanvasObject.hidden, paths/space_circle, extent=ray và arrow.
+- fontend/src/components/canvas/CanvasPanel.tsx. CanvasPanel gắn nút Dựng hình.
+- fontend/src/components/canvas/Canvas2D.tsx. Canvas2D và clipInfiniteLine
+  vẽ đường lấy mẫu, tia cắt theo viewport và đầu mũi tên vector.
+- fontend/src/components/canvas/Canvas3D.tsx. RenderObject vẽ tia,
+  mũi tên vector và đường tròn 3D lấy mẫu.
+- docs/upgrade_v2/CHANGELOG.txt. Thêm mục Phase 02 sau lịch sử cũ.
+
+Không có tệp di chuyển hoặc xóa. requirements.txt có thay đổi cục bộ
+trước khi bắt đầu và nằm ngoài thay đổi của Phase 02.
+
+07. Nghiệp vụ trước và sau
+
+Trước đây, nối hai điểm từ Canvas gọi API riêng có logic dựng đoạn;
+dựng một hình tổng quát thường đi qua task tạo hình kèm tọa độ. Sau thay
+đổi, điểm vào cũ nối điểm, form Dựng hình, POST /geometry/commands và
+Construction Plan dùng triển khai tạo đoạn và phép dựng chung theo ID.
+Đường giải toán, ảnh, âm thanh, stream và tasks có ràng buộc giữ hợp
+đồng hiện tại. Số đo Canvas được trả với đơn vị hình học và ngữ cảnh
+“đo trên hình”; không đưa số đo đó vào dữ kiện của đề bài.
+
+08. Luồng hoạt động mới
+
+1. Toolbar tải manifest, trình bày tham chiếu và thông số bằng phần tử
+   chọn/nhập. Chatbot nhận geometry_commands từ planner khi chỉ dựng/đo.
+2. Backend kiểm tra schema và thứ tự @key. ID chỉ được tìm trong hội
+   thoại hiện tại. @key trỏ đến kết quả của lệnh trước trong cùng batch.
+3. Kiểm tra revision nếu caller gửi expected_revision. Mở giao dịch
+   StateManager, lần lượt phân giải ID, tính công thức, kiểm tra điều kiện.
+4. Đăng ký đối tượng với ID nguồn và ID sinh ra. Ràng buộc theo công thức
+   gắn vào đối tượng. Một lệnh lỗi hoàn tác cả batch. Đo hình chỉ trả số.
+5. Trả results, canvas.add/update/remove và canvas_revision. Frontend áp
+   dụng delta. Chatbot cập nhật ngữ cảnh để dùng cho lượt sau.
+6. Khi chat cũ cập nhật điểm nguồn, refresh_command_dependents tính lại
+   hậu duệ Geometry Command theo thứ tự tạo; ID của các đỉnh ổn định
+   được giữ. Lỗi suy biến hoàn tác thao tác cập nhật.
+
+09. Ví dụ
+
+POST /geometry/commands
+{
+  "conversation_id": "demo-geometry",
+  "commands": [
+    {"tool":"create_point","key":"a","label":"A","coordinates":[0,0]},
+    {"tool":"create_point","key":"b","label":"B","coordinates":[4,0]},
+    {"tool":"create_right_triangle","key":"abc","points":["@a","@b"],"length":3},
+    {"tool":"measure_area","objects":["@abc"]}
+  ]
+}
+
+Kết quả rút gọn. Canvas chứa A(0,0), B(4,0) và đa giác với C(0,3).
+Quan hệ right_angle ghi thứ tự ID B, A, C và angle_degrees=90.
+Kết quả đo cuối có {"tool":"measure_area","value":6.0,"unit":"area"}.
+Có thể dựng cùng kết quả qua create_line → create_perpendicular_line →
+create_point_on_object → create_triangle → mark_right_angle.
+
+Nếu tham chiếu B không có, API trả HTTP 404 với detail.code
+object_not_found và detail.command_index là chỉ số lệnh bắt đầu từ 0.
+HTTP 409 báo revision_conflict. Lỗi schema/tool/kiểu/hình học trả 422.
+
+10. Tác động Frontend và Backend
+
+Frontend dùng dropdown và các trường số để dựng trực tiếp 2D/3D, kể cả
+khi chưa có lượt chat. ID dùng làm giá trị lựa chọn; tên và tọa độ hỗ
+trợ chọn hai điểm trùng ký hiệu. Đối tượng paths và space_circle dùng
+lấy mẫu để vẽ; đối tượng hình có hình học và dependency lưu phía server.
+Backend giữ công nghệ và solver hiện tại. Batch lưu trong bộ nhớ theo
+hội thoại cùng dữ liệu Phase 01. API nối điểm giữ kiểu kết quả đối tượng.
+
+11. Prompt và tệp hướng dẫn
+
+Planner nhận bảng chữ ký từ registry với vai trò tham chiếu và chỉ dùng
+geometry_commands cho việc dựng hoặc đo Canvas. Khi cần giải bài,
+planner tiếp tục dùng tasks hiện có. Cập nhật skill ứng dụng
+backend/orchestrator/skills/construction.md. Khảo sát cây repo và thư mục
+cha không tìm thấy AGENTS.md hoặc SKILL.md liên quan để sửa.
+
+12. Ma trận công cụ và kiểm thử
+
+Ký hiệu A nghĩa là công cụ chạy qua hợp đồng chung và có ca thường trong
+ma trận. P nghĩa là công cụ có phạm vi thuật toán giới hạn ghi trong
+dòng. K nghĩa là phần yêu cầu mở rộng chưa có công cụ. Mỗi công cụ trong
+registry được kiểm thử với schema sai và số chiều không hợp lệ. Công cụ cần nguồn có ca ID thiếu,
+và ma trận xác nhận dependency/quan hệ công bố. Ca biên và suy biến được
+kiểm tra theo các điều kiện toán học chung và các ca chuyên biệt.
+
+- A · Điểm 2D/3D. create_point, create_midpoint, create_centroid
+  (tam giác), create_intersection, create_line_intersection,
+  create_point_on_object (đường, đoạn, tia), create_point_on_circle,
+  create_projection (đường hoặc mặt phẳng).
+- A · Giao 2D. intersect_line_circle, intersect_circles. Chọn nghiệm khi
+  có hai giao điểm, kiểm tra phạm vi đoạn/tia.
+- A · Đường. create_segment, create_segment_with_length, create_line,
+  create_ray, create_vector, create_parallel_line,
+  create_perpendicular_line, create_perpendicular_bisector (2D),
+  create_angle_bisector, create_tangent (đường tròn).
+- A · Đa giác. create_polygon, create_triangle, create_right_triangle,
+  create_isosceles_triangle, create_equilateral_triangle,
+  create_rectangle, create_square, create_parallelogram, create_rhombus,
+  create_trapezoid, create_regular_polygon. Đa giác nhập đỉnh và tam giác
+  có thể ở 3D nếu đồng phẳng. Hình mẫu theo cạnh thực hiện trong 2D.
+- A · Tròn/conic. create_circle, create_circle_through_point,
+  create_circumcircle (qua ba điểm), create_incircle (tam giác 2D),
+  create_arc, create_semicircle, create_sector, create_ellipse,
+  create_hyperbola, create_parabola. Ba phép dựng đường tròn đầu hỗ trợ
+  3D; trường hợp biết tâm cần pháp tuyến. Nửa đường tròn nhận hai đầu
+  mút đường kính; parabol nhận tiêu điểm, đường chuẩn và phạm vi lấy mẫu.
+- A · Mặt phẳng và khối 3D. create_plane, create_parallel_plane,
+  create_perpendicular_plane, intersect_line_plane, intersect_planes,
+  create_pyramid, create_regular_pyramid, create_tetrahedron,
+  create_prism, create_cuboid, create_cube, create_cone, create_cylinder,
+  create_sphere. Mặt phẳng vuông góc cần pháp tuyến cụ thể. Hình hộp và
+  lập phương dùng hai cạnh đáy liền kề và hướng chiều cao.
+- P · Thiết diện và khai triển. create_section cho chóp, lăng trụ và
+  lập phương có đáy lồi. create_cube_net và create_cuboid_net trả một
+  kiểu khai triển. K cho thiết diện khối tròn xoay và khai triển các
+  khối khác.
+- A · Số đo. measure_length, measure_distance, measure_point_distance, measure_object_distance,
+  measure_vector_angle, measure_line_angle, measure_line_plane_angle,
+  measure_plane_angle, measure_perimeter, measure_area, measure_volume.
+  Diện tích hỗ trợ đa giác, hình tròn, elip và diện tích toàn phần của
+  các khối trong registry. Có thể đo thể tích khối và khoảng cách giữa
+  hai đường hoặc giữa đường và mặt phẳng trong miền đối tượng.
+- A · Biến đổi điểm. translate, reflect_line, reflect_center, rotate,
+  dilate, reflect_plane. Quay 3D cần hướng trục.
+- P · Biến đổi hình. transform_object hỗ trợ đường, đa giác, đường tròn
+  và mặt cầu. K cho biến đổi nguyên khối đa diện, hình nón và hình trụ.
+- A · Đồ thị và dạy học. create_function_graph, create_graph_tangent,
+  create_graph_asymptotes, create_integral_region, mark_right_angle,
+  mark_equal_segments, highlight_object, set_visibility. Công cụ đồ thị
+  kế thừa miền và giới hạn parser của function_graph.py.
+- P · Giao đồ thị. create_graph_intersection xét hai hàm hữu tỉ trong
+  khoảng xác định chung. K cho giải giao điểm tổng quát của hai hàm siêu việt.
+
+Kiểm thử mới gồm schema và phân giải tham chiếu theo ID cho 85 công cụ, replay
+hậu duệ, xung đột revision, API FastAPI, điều phối chatbot bằng plan mô
+phỏng, rollback, hình suy biến, ghép sáu lệnh dựng tam giác, thiết diện
+qua mặt lập phương và hai ca form toolbar. Suite cũ cung cấp hồi quy
+cho chat, cả hai canvas, solver, media, nhận diện intent và kiểm định.
+
+13. Lệnh kiểm thử
+
+Trong backend
+  ..\.venv\Scripts\python.exe -m unittest discover -s test -p test_geometry_commands.py
+  ..\.venv\Scripts\python.exe -m unittest discover -s test
+
+Trong fontend
+  node --test tests/*.test.mjs
+  npm.cmd run build
+
+Tại thư mục gốc
+  git diff --check
+
+14. Kết quả thực tế
+
+- Backend Phase 02. 10 test chạy, 10 đạt, 0 lỗi, 0 bỏ qua.
+  Một test chứa ma trận và chạy từng công cụ bằng subtest.
+- Backend đầy đủ. 191 test, 3 thất bại, 0 lỗi runtime, 3 mục skip
+  được unittest báo. Ba ca thất bại thuộc VerificationBaselineTests
+  và đã thất bại trước Phase 02. Chúng liên quan đến nghiệm phức,
+  bao phủ họ nghiệm lượng giác và bỏ nghiệm âm khỏi lời giải hiển thị.
+  Ca baseline tính lại phép dựng độc lập đã đạt.
+- Frontend Node. 12 test đạt, 0 lỗi, 0 bỏ qua.
+- TypeScript và Vite build đạt. Vite vẫn báo chunk JavaScript vượt
+  ngưỡng mặc định 500 kB.
+- Git kiểm tra whitespace đạt.
+
+15. Vấn đề chưa xử lý
+
+Các phần K/P trong ma trận và ba lỗi kiểm định baseline còn mở. Luồng
+kéo điểm liên tục, preview/commit và đo FPS thuộc các giai đoạn tiếp
+theo. Chưa chạy provider LLM thật hoặc thao tác trình duyệt thật; test
+chatbot dùng kế hoạch mô phỏng, test frontend dùng harness JS.
+
+16. Rủi ro và giới hạn
+
+Dung sai số thực tuyệt đối có thể từ chối đầu vào gần suy biến hoặc quá
+chênh lệch về tỷ lệ. Điểm khác ký hiệu trùng vị trí giữ quy tắc Phase 01
+và có thể bị từ chối ở giao điểm trùng một điểm đã có. Thiết diện qua
+đỉnh của khối tái dùng ID đỉnh gốc. Khi thiết diện đổi topology, danh
+tính điểm sinh ra phụ thuộc thứ tự đỉnh của tiết diện. Các cung/conic
+và đường tròn 3D được hiển thị bằng các đường lấy mẫu. Các ràng buộc
+từ Geometry Command mô tả quan hệ đã dựng bằng công thức, còn kiểm
+định lời giải và kiểm chứng định lý dùng pipeline khác.
+
+17. Rollback
+
+Hoàn tác các thay đổi mã nguồn, frontend và test liệt kê ở mục 05–06.
+Triển khai backend và frontend cùng phiên bản vì toolbar mới cần API
+manifest. State theo tiến trình và không có migration cơ sở dữ liệu;
+khởi động lại backend sẽ mất các hình lưu trong RAM. Giữ lịch sử
+CHANGELOG và thêm một mục rollback nếu thực hiện.
+
+18. Kết luận nghiệm thu
+
+Hợp đồng Geometry Command chạy được qua API, chatbot, toolbar và test.
+Ma trận ghi phạm vi thuật toán đã kiểm chứng và các nghiệp vụ còn giới
+hạn. Ba lỗi kiểm định lời giải từ baseline vẫn mở. Phase 03 chưa bắt đầu.

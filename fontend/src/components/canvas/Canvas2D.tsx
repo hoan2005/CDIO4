@@ -6,6 +6,7 @@ import {
   Stage,
   Layer,
   Line,
+  Arrow,
   Circle,
   Text,
   Rect,
@@ -82,6 +83,7 @@ function clipInfiniteLine(
   second: [number, number],
   width: number,
   height: number,
+  ray = false,
 ): [[number, number], [number, number]] | null {
   const [x, y] = first
   const dx = second[0] - x
@@ -89,6 +91,7 @@ function clipInfiniteLine(
   if (![x, y, dx, dy].every(Number.isFinite)) return null
   const intersections: Array<[number, number]> = []
   const addIfInside = (candidateX: number, candidateY: number) => {
+    if (ray && (candidateX - x) * dx + (candidateY - y) * dy < -1e-6) return
     if (
       candidateX < -1e-6 || candidateX > width + 1e-6
       || candidateY < -1e-6 || candidateY > height + 1e-6
@@ -102,6 +105,7 @@ function clipInfiniteLine(
     }
   }
 
+  if (ray) addIfInside(x, y)
   if (dx !== 0) {
     for (const edgeX of [0, width]) {
       const t = (edgeX - x) / dx
@@ -146,7 +150,8 @@ interface LineObject extends ObjectStyle {
   kind: 'line'
   dimension: '2d'
   points: [number, number][]
-  extent?: 'segment' | 'infinite'
+  extent?: 'segment' | 'infinite' | 'ray'
+  arrow?: boolean
   label?: string
   style?: ObjectStyle
 }
@@ -969,6 +974,18 @@ export default function Canvas2D({
               </React.Fragment>
             }
 
+            if (item.object.kind === 'paths') {
+              const color = getRenderColor(item.id, item.object.color ?? '', '#2563EB')
+              return <React.Fragment key={item.id}>
+                {item.object.paths.map((path, index) =>
+                  <Line key={index} points={path.flatMap(([x, y]) => toCanvasPoint(x, y))}
+                    stroke={color} strokeWidth={isSelected ? 4 : 2.5} hitStrokeWidth={12}
+                    onClick={event => handleObjectClick(event, item.id)}
+                    onTap={event => handleObjectClick(event, item.id)} />,
+                )}
+              </React.Fragment>
+            }
+
             // ---------------- LINE ----------------
             if (item.object.kind === 'line') {
               const lineObject = item.object as unknown as LineObject
@@ -979,21 +996,25 @@ export default function Canvas2D({
               const [canvasX2, canvasY2] = toCanvasPoint(point2[0], point2[1])
               const currentColor = getRenderColor(item.id, lineObject.style?.color ?? lineObject.color ?? '', '#2563EB')
               const isInfinite = lineObject.extent === 'infinite'
-              const renderedLine = isInfinite
+              const isRay = lineObject.extent === 'ray'
+              const renderedLine = isInfinite || isRay
                 ? clipInfiniteLine(
                     [canvasX1, canvasY1],
                     [canvasX2, canvasY2],
                     canvasWidth,
                     canvasHeight,
+                    isRay,
                   )
                 : [[canvasX1, canvasY1], [canvasX2, canvasY2]] as [[number, number], [number, number]]
               if (!renderedLine) return null
+              const Stroke = lineObject.arrow ? Arrow : Line
 
               return (
                 <React.Fragment key={item.id}>
-                  <Line
+                  <Stroke
                     points={renderedLine.flat()}
                     stroke={currentColor}
+                    fill={currentColor}
                     dash={getDash(lineObject.style?.line_style ?? lineObject.line_style, 3)}
                     strokeWidth={isSelected ? 5 : 3}
                     lineCap="round"
@@ -1013,7 +1034,7 @@ export default function Canvas2D({
                   )}
                   {!isInfinite && <>
                     <Circle x={canvasX1} y={canvasY1} radius={5} fill={currentColor} onClick={(e) => handleObjectClick(e, item.id)} onTap={(e) => handleObjectClick(e, item.id)} />
-                    <Circle x={canvasX2} y={canvasY2} radius={5} fill={currentColor} onClick={(e) => handleObjectClick(e, item.id)} onTap={(e) => handleObjectClick(e, item.id)} />
+                    {!isRay && !lineObject.arrow && <Circle x={canvasX2} y={canvasY2} radius={5} fill={currentColor} onClick={(e) => handleObjectClick(e, item.id)} onTap={(e) => handleObjectClick(e, item.id)} />}
                   </>}
                 </React.Fragment>
               )

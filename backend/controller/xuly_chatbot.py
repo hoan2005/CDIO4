@@ -36,6 +36,9 @@ from orchestrator.problem_context import (
     point_candidates, retrieve_context, scoped_context,
 )
 from geometry_validator.geometry_registry import NameManager, measure_canvas_object, new_id, new_point_collision, remap_geometry
+from geometry_validator.geometry_commands import (
+    GeometryCommandError, refresh_command_dependents, run_geometry_commands,
+)
 from orchestrator.response_strategy import ResponseMode
 from state.state_manager import CanvasRevisionError, StateManager
 from math_engine.geometry_problem_facts import triangle_area_from_givens
@@ -676,37 +679,12 @@ def connect_canvas_points(
         if len(candidates) != 1:
             raise ValueError(f"Hãy chọn đúng một điểm cho tham chiếu {ref}.")
         endpoints.append(candidates[0])
-    if endpoints[0] == endpoints[1]:
-        raise ValueError("Hãy chọn hai điểm khác nhau để vẽ đường thẳng.")
-    start, end = (registry["points"][point_id] for point_id in endpoints)
-    start_name, end_name = start["label"], end["label"]
-    if start_name == end_name:
-        end_name = NameManager().allocate(set(registry["point_labels"]))
-    start_coordinates, end_coordinates = start["coordinates"], end["coordinates"]
-    if len(start_coordinates) != len(end_coordinates):
-        raise ValueError("Hai điểm phải cùng số chiều để nối thành đường thẳng.")
-    if start_coordinates == end_coordinates:
-        raise ValueError("Hai điểm trùng tọa độ, không thể xác định đường thẳng.")
-
-    line = execution_controller.drawing_handlers["draw_line"](
-        {
-            "points": [start_name, end_name],
-            "coordinates": {
-                start_name: start_coordinates,
-                end_name: end_coordinates,
-            },
-            "extent": "segment",
-            "role": "auxiliary",
-            "style": {"color": "#dc2626", "line_style": "solid"},
-            "coordinate_control": {},
-            "constraints": [],
-        },
-        state,
+    result = run_geometry_commands(
+        state_manager, conversation_id,
+        [{"tool": "create_segment", "points": endpoints, "auxiliary": True}],
+        state["canvas_revision"],
     )
-    line["point_ids"] = dict(zip((start_name, end_name), endpoints))
-    line["group_ids"] = list(dict.fromkeys([*start["group_ids"], *end["group_ids"]]))
-    state_manager.add_object(conversation_id, line, line.get("coordinate_control"))
-    return line
+    return result["canvas"]["add"][0]
 
 
 def clear_canvas(conversation_id: str = DEFAULT_CONVERSATION_ID) -> Dict[str, Any]:
@@ -1902,7 +1880,7 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
             or create_plan(current_question, state, llm_client)
         )
         plan = resolve_plan_references(plan, current_question, state)
-        if not plan.get("ambiguous"):
+        if not plan.get("ambiguous") and "geometry_commands" not in plan:
             resolve_answer_context(plan, current_question, state, context)
     except ContextError as exc:
         return _new_response(conversation_id, str(exc))
@@ -1920,6 +1898,28 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    if "geometry_commands" in plan:
+        try:
+            result = run_geometry_commands(state_manager, conversation_id, plan["geometry_commands"], context.canvas_revision)
+        except GeometryCommandError as exc:
+            return _new_response(conversation_id, str(exc), success=False, errors=[exc.detail()])
+        unit_labels = {"length": "đơn vị độ dài", "area": "đơn vị diện tích", "volume": "đơn vị thể tích", "deg": "độ"}
+        measurements = [f"{item['value']:.8g} {unit_labels[item['unit']]}" for item in result["results"] if "value" in item]
+        content = "Kết quả đo trên hình " + ", ".join(measurements) + "." if measurements else "Đã thực hiện các phép dựng trên Canvas."
+        snapshot = state_manager.get_state(conversation_id)
+        context.target_object_ids = list(dict.fromkeys([
+            *context.target_object_ids,
+            *(obj["id"] for obj in result["canvas"]["add"] + result["canvas"]["update"]),
+        ]))
+        context.target_group_ids = list(dict.fromkeys(
+            group_id for object_id in context.target_object_ids
+            for group_id in snapshot["geometry_registry"]["objects"].get(object_id, {}).get("group_ids", [])
+        ))
+        context.canvas_revision = snapshot["canvas_revision"]
+        state_manager.set_problem_context(conversation_id, scoped_context(snapshot, context)["problem_context"])
+        state_manager.add_turn(conversation_id, current_question, content)
+        return _new_response(conversation_id, content, canvas=result["canvas"])
 
     tasks = plan.get("tasks", [])
     text = folded(current_question)
@@ -2036,15 +2036,22 @@ def xuly_thongtin(current_question: str, conversation_id: str = DEFAULT_CONVERSA
     # Commit only against the Canvas revision used to resolve and validate IDs.
     try:
         with state_manager.canvas_transaction(conversation_id, context.canvas_revision) as commit:
-            before_points = state["geometry_registry"]["points"]
+            before = state_manager.get_state(conversation_id)
+            before_points = before["geometry_registry"]["points"]
             exec_result = execution_controller.run(draw_plan, state)
             if exec_result["success"] or not multiple_choice:
-                _check_distinct_point_positions(before_points, state["geometry_registry"]["points"])
+                refreshed = refresh_command_dependents(state_manager, conversation_id, before)
+                if refreshed:
+                    updates = {obj["id"]: obj for obj in [*exec_result["canvas"]["update"], *refreshed]}
+                    exec_result["canvas"]["update"] = list(updates.values())
+                _check_distinct_point_positions(
+                    before_points, state_manager.get_state(conversation_id)["geometry_registry"]["points"],
+                )
                 _persist_validation(conversation_id, ordered_tasks, exec_result.get("results", []))
                 commit()
     except CanvasRevisionError as exc:
         return _new_response(conversation_id, str(exc), success=False)
-    except ContextError as exc:
+    except (ContextError, GeometryCommandError) as exc:
         if multiple_choice:
             return answer_without_drawing()
         return _new_response(conversation_id, str(exc), success=False)

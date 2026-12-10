@@ -33,7 +33,8 @@ export interface LineObject extends ObjectStyle {
   id: string
   kind: 'line'
   dimension: '2d'
-  extent?: 'segment' | 'infinite'
+  extent?: 'segment' | 'infinite' | 'ray'
+  arrow?: boolean
 
   points: [
     [number, number],
@@ -46,7 +47,8 @@ export interface Line3DObject extends ObjectStyle {
   id: string
   kind: 'line'
   dimension: '3d'
-  extent?: 'segment' | 'infinite'
+  extent?: 'segment' | 'infinite' | 'ray'
+  arrow?: boolean
   points: [[number, number, number], [number, number, number]]
   label?: string
 }
@@ -258,6 +260,7 @@ export type CanvasObject = {
   measurement_labels?: MeasurementLabel[]
   point_ids?: Record<string, string>
   group_ids?: string[]
+  hidden?: boolean
 } & (
   | FunctionObject
   | AreaBetweenObject
@@ -278,7 +281,35 @@ export type CanvasObject = {
   | PrismObject
   | LineObject
   | Line3DObject
-  | PointObject)
+  | PointObject
+  | (ObjectStyle & { id: string; kind: 'paths' | 'space_circle'; dimension: '2d' | '3d'; label?: string; paths: number[][][] }))
+
+export type GeometryCommand = { tool: string; dimension: '2d' | '3d'; [field: string]: unknown }
+
+export interface GeometryField {
+  type?: 'array' | 'number' | 'integer' | 'string' | 'boolean'
+  default?: string | number | boolean
+  enum?: string[]
+  anyOf?: GeometryField[]
+}
+
+export interface GeometryTool {
+  name: string
+  label: string
+  dimensions: Array<'2d' | '3d'>
+  point_range: [number, number]
+  required_object_types: string[][]
+  point_roles: string[]
+  object_roles: string[]
+  preconditions: string
+  input_schema: { properties: Record<string, GeometryField>; required: string[] }
+}
+
+export interface GeometryResult {
+  canvas: CanvasDelta
+  results: Array<{ value?: number; unit?: string }>
+  canvas_revision: number
+}
 
 
 
@@ -422,6 +453,7 @@ export interface AppState {
 
   sendMessage: (text: string, attachments?: ChatAttachments, responseMode?: ResponseMode) => Promise<void>
   connectCanvasPoints: (startPoint: string, endPoint: string) => Promise<void>
+  runGeometryCommand: (command: GeometryCommand) => Promise<GeometryResult>
   applyCanvasDelta: (delta: CanvasDelta) => void
   addCanvasObjects: (objects: CanvasObject[]) => void
   updateCanvasObjects: (objects: CanvasObject[]) => void

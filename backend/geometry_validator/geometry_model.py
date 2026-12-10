@@ -134,7 +134,10 @@ def recompute_dependents(
     solver: ConstructionSolver | None = None,
 ) -> tuple[dict[str, dict], dict[str, list[float]]]:
     model = build_geometry_model(objects)
-    constructions = model["constructions"]
+    from .geometry_registry import dependency_closure
+
+    affected = dependency_closure(model["dependents"], changed_coordinates)
+    constructions = {name: spec for name, spec in model["constructions"].items() if name in affected}
     all_points = {
         name: list(entry["coordinates"])
         for name, entry in model["points"].items()

@@ -5,6 +5,7 @@ import {
 
 import Canvas2D from './Canvas2D'
 import Canvas3D from './Canvas3D'
+import GeometryToolbar from './GeometryToolbar'
 
 
 // ============================================================
@@ -314,6 +315,7 @@ export default function CanvasPanel({ onHideCanvas }: { onHideCanvas: () => void
         {/* Mô tả chế độ hiện tại */}
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, pointerEvents: 'auto' }}>
+          <GeometryToolbar />
           {(canvasMode === '2d' ? [
             { label: 'Trục tọa độ', visible: showAxes2D, toggle: () => setShowAxes2D(value => !value) },
           ] : [

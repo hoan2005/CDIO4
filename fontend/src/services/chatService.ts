@@ -3,6 +3,9 @@ import type {
   ChatAttachments,
   ChatRequest,
   ChatResponse,
+  GeometryCommand,
+  GeometryResult,
+  GeometryTool,
   LLMProgress,
 } from '@/types'
 
@@ -33,6 +36,23 @@ function encodeMedia(blob?: Blob): Promise<{ mime_type: string; data: string } |
 }
 
 export const chatService = {
+  async geometryTools(): Promise<GeometryTool[]> {
+    const response = await fetch(`${API_BASE_URL}/geometry/tools`)
+    if (!response.ok) throw new Error('Không thể tải công cụ hình học.')
+    return response.json()
+  },
+
+  async runGeometryCommand(conversationId: string, command: GeometryCommand): Promise<GeometryResult> {
+    const response = await fetch(`${API_BASE_URL}/geometry/commands`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ conversation_id: conversationId, commands: [command] }),
+    })
+    const payload = await response.json()
+    if (!response.ok) throw new Error(payload.detail?.message ?? 'Dữ liệu dựng hình không hợp lệ.')
+    return payload
+  },
+
   async deleteConversation(id: string): Promise<void> {
     const response = await fetch(`${API_BASE_URL}/conversations/${encodeURIComponent(id)}`, {
       method: 'DELETE',

@@ -327,6 +327,14 @@ function RenderObject({ item, selected, onSelect, onRemove, lineExtensionLength,
     </group>
   }
 
+  if (obj.kind === 'space_circle' || obj.kind === 'paths') {
+    const paths: number[][][] = obj.paths
+    return <group onClick={stop}>
+      {paths.map((path, index) => <Line key={index} points={path.map(position => point3(position))} color={color} lineWidth={selected ? 4 : 2.5} />)}
+      {selected && paths[0]?.[0] && <DeleteMenu position={point3(paths[0][0])} onDelete={onRemove}/>}
+    </group>
+  }
+
   if (obj.kind === 'line') {
     const ps = obj.points
     if (!Array.isArray(ps) || ps.length < 2) return null
@@ -337,10 +345,14 @@ function RenderObject({ item, selected, onSelect, onRemove, lineExtensionLength,
           subtract3(a, scale3(direction, lineExtensionLength)),
           add3(b, scale3(direction, lineExtensionLength)),
         ]
-      : [a, b]
+      : obj.extent === 'ray' ? [a, add3(b, scale3(direction, lineExtensionLength))] : [a, b]
+    const tipLength = Math.min(.4, length3(subtract3(b, a)) * .24)
+    const tipBase = subtract3(b, scale3(direction, tipLength))
+    const wing = scale3(normalize3(cross3(direction, Math.abs(direction[1]) < .9 ? [0, 1, 0] : [1, 0, 0])), tipLength * .4)
     return <group onClick={stop}>
       <Line points={linePoints} color={color} lineWidth={selected ? 5 : 3}
         dashed={obj.line_style === 'dashed' || obj.line_style === 'dotted'} />
+      {obj.arrow && <Line points={[add3(tipBase, wing), b, subtract3(tipBase, wing)]} color={color} lineWidth={selected ? 5 : 3} />}
       {obj.direction && <VertexLabel name={obj.label} point={a} color={color} />}
       {selected && <DeleteMenu position={a} onDelete={onRemove}/>}
     </group>

@@ -238,6 +238,14 @@ class StateManager:
             if registry["points"].get(point_id, {}).get("object_ids") == [object_id]
         )
         removed = related_objects(registry, dependency_closure(registry["dependents"], roots))
+        roots.update(removed)
+        if target and target.get("geometry_command"):
+            roots.update(target.get("generated_point_ids", []))
+        for key, obj in objects.items():
+            if key != object_id and obj.get("geometry_command") and roots.intersection(obj.get("dependencies", [])):
+                removed.add(key)
+                roots.add(key)
+                roots.update(obj.get("generated_point_ids", []))
         return [key for key in objects if key in removed and key != object_id]
 
     @staticmethod

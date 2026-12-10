@@ -121,3 +121,20 @@ UTF-8
 - Năm regression mới đạt. Ca baseline xác nhận sai từ minh họa chuyển
   sang đạt. Bộ 173 test ngoại tuyến đạt với 3 mục skip. Bộ đầy đủ
   181 test còn 4 failure baseline và 3 mục skip.
+
+09/12/2026 | Giai đoạn 02 · Geometry Construction Engine
+
+- Thêm Geometry Command và registry 85 công cụ. Toolbar, API, chatbot
+  và test dùng cùng đường thực thi Python với ID Phase 01. Endpoint cũ
+  nối hai điểm gọi lại create_segment. Batch kiểm tra schema, thứ tự
+  tham chiếu, revision và hoàn tác khi một lệnh thất bại.
+- Construction Plan cho phép dựng hình 2D/3D, đo, biến đổi, xử lý đồ thị
+  và thêm ký hiệu dạy học. Các công cụ dựng ghi dependency và quan hệ
+  theo công thức; pipeline solver hiện có tiếp tục xử lý hệ ràng buộc.
+- Tính lại hậu duệ Geometry Command khi nguồn đổi qua chat. Ca baseline
+  dựng lại nhánh độc lập chuyển sang đạt. Bổ sung tia, vector và biểu
+  diễn đường lấy mẫu cho cung, conic và đường tròn không gian.
+- Kiểm thử Phase 02 đạt 10 test backend và toàn bộ 85 trường hợp thường
+  trong ma trận. Bộ backend đầy đủ chạy 191 test, còn 3 lỗi kiểm định
+  baseline và 3 mục skip. Frontend đạt 12 test và build. Chi tiết phạm
+  vi, câu lệnh và rollback xem 02_GEOMETRY_ENGINE.txt.

@@ -14,6 +14,9 @@ from chemas.chatbot import (
     decode_chat_media,
 )
 from controller import xuly_chatbot
+from geometry_validator.geometry_commands import (
+    GeometryCommandError, GeometryCommandRequest, GeometryCommandResponse, TOOLS, run_geometry_commands,
+)
 from orchestrator.llm_client import LLMClientError, trace_llm
 
 router_chat = APIRouter(tags=["chatbot"])
@@ -161,6 +164,22 @@ def connect_canvas_points(data: ConnectCanvasPointsRequest):
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router_chat.get("/geometry/tools")
+def geometry_tools():
+    return [tool.describe() for tool in TOOLS.values()]
+
+
+@router_chat.post("/geometry/commands", response_model=GeometryCommandResponse, response_model_exclude_none=True)
+def execute_geometry_commands(data: GeometryCommandRequest):
+    try:
+        return run_geometry_commands(
+            xuly_chatbot.state_manager, data.conversation_id, data.commands, data.expected_revision,
+        )
+    except GeometryCommandError as exc:
+        code = {"object_not_found": 404, "revision_conflict": 409}.get(exc.code, 422)
+        raise HTTPException(status_code=code, detail=exc.detail()) from exc
 
 
 @router_chat.post("/canvas/clear")

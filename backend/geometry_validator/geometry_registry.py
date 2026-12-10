@@ -203,7 +203,7 @@ def build_registry(objects, previous=None):
             (edge.get("start"), edge.get("end")) for edge in obj.get("edges", [])
             if isinstance(edge, dict)
         ]
-        if obj.get("kind") in {"line", "segment"} and obj.get("extent") != "infinite":
+        if obj.get("kind") in {"line", "segment"} and obj.get("extent") not in {"infinite", "ray"}:
             names = obj.get("point_names", [])
             if len(names) == 2:
                 edge_names.append(tuple(names))

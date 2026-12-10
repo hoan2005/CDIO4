@@ -181,6 +181,26 @@ def match_planning_skills(message):
 
 def build_planner_prompt(selected, operations):
     parts = [PLANNER_PROMPT, "Operation hợp lệ: " + ", ".join(sorted(operations)) + "."]
+    if set(selected) & {"cube", "pyramid", "projection", "construction", "plane_geometry", "spatial_geometry", "graphs", "canvas"}:
+        from geometry_validator.geometry_commands import CommandHeader, OBJECT_ROLES, POINT_ROLES, TOOLS
+
+        signatures = []
+        for name, tool in TOOLS.items():
+            fields = ", ".join(
+                key + ("" if field.is_required() else "?")
+                for key, field in tool.schema.model_fields.items() if key not in CommandHeader.model_fields
+            )
+            roles = "; ".join((*POINT_ROLES.get(name, ()), *OBJECT_ROLES.get(name, ())))
+            signatures.append(f"{name}({fields}) {tool.label}" + (f" [{roles}]" if roles else ""))
+        parts.append(
+            "Với yêu cầu chỉ dựng hình hoặc đo hình đang có, ưu tiên trả JSON "
+            '{"geometry_commands":[{"tool":"create_midpoint","points":["ID_A","ID_B"],"label":"M"}]}. '
+            "Dùng ID Canvas của điểm và đối tượng. Dùng key để đặt khóa kết quả, tham chiếu bằng @key "
+            "từ lệnh đứng sau. Chỉ đặt tọa độ cho điểm tự do; dùng phép dựng để tính điểm phụ thuộc. "
+            "Góc nhập theo độ. Thêm dimension 2d hoặc 3d khi cần. "
+            "Khi dữ kiện thiết yếu còn thiếu, dùng clarify. Khi cần giải bài, dùng tasks hiện có. "
+            "Các chữ ký Geometry Command gồm\n" + "\n".join(signatures)
+        )
     directory = Path(__file__).with_name("skills")
     for skill in selected:
         parts.append((directory / f"{skill}.md").read_text(encoding="utf-8").strip())

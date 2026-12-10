@@ -19,6 +19,17 @@
 
 ## Dựng từ hình đã có
 
+- Với yêu cầu chỉ dựng hình, dùng Construction Plan `geometry_commands` để
+  bộ dựng Python tính tọa độ phụ thuộc. Tham chiếu điểm nguồn bằng ID trong
+  `points`, đối tượng nguồn bằng ID trong `objects`, và kết quả lệnh trước
+  bằng `@key`.
+- Tam giác vuông tại A từ A, B đã có dùng `create_right_triangle`; `length`
+  là AC. Có thể ghép `create_line`, `create_perpendicular_line`,
+  `create_point_on_object` và `create_triangle` khi người dùng yêu cầu hiển thị
+  các đường dựng. Dùng `mark_right_angle` với thứ tự B, A, C để ký hiệu góc.
+- Trong 3D, khai báo hướng hoặc pháp tuyến khi phép dựng cần để xác định
+  nghiệm duy nhất. Nếu đề không xác định hướng, hỏi lại.
+
 - Tham chiếu ID của điểm hoặc hình đã được truy xuất. Dùng input.point_refs
   cho các điểm dùng chung giữa các nhóm. Ghi task.depends_on cho điểm tạo
   trong chính kế hoạch. Các tọa độ minh họa thuộc dữ liệu Canvas.

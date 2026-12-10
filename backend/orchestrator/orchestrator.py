@@ -22,6 +22,7 @@ from .planning_skills import (
 from .prompt import build_orchestrator_user_prompt
 from .problem_context import ContextError, retrieve_context, scoped_context, point_candidates
 from geometry_validator.geometry_registry import NameManager, build_registry
+from geometry_validator.geometry_commands import GeometryCommandError, validate_commands
 from .square_pyramid_volume import plan_square_pyramid_volume
 
 
@@ -763,6 +764,14 @@ def validate_plan(plan: Dict[str, Any], *, user_message: str = "",
     if not isinstance(plan, dict):
         raise PlanValidationError("Plan phải là một dictionary/JSON object.")
 
+    if "geometry_commands" in plan:
+        if plan.get("tasks") or plan.get("needs_symbolic_compute") or plan.get("ambiguous"):
+            raise PlanValidationError("Construction Plan cần chứa riêng danh sách geometry_commands.")
+        try:
+            return {"geometry_commands": validate_commands(plan["geometry_commands"]), "tasks": []}
+        except GeometryCommandError as exc:
+            raise PlanValidationError(str(exc)) from exc
+
     problem_type = normalize_domain(plan.get("problem_type", "other"))
     if problem_type not in ALLOWED_PROBLEM_TYPES:
         problem_type = "other"
@@ -1012,6 +1021,8 @@ class Orchestrator:
                 except PlanValidationError as exc:
                     logger.info("Bỏ qua kế hoạch vẽ của bài trắc nghiệm: %s", exc)
                     return validate_plan(_quiz_plan(quiz, user_message, []))
+            if isinstance(raw_plan, dict) and "geometry_commands" in raw_plan:
+                return validate_plan(raw_plan)
             if isinstance(raw_plan, dict):
                 raw_plan = ensure_answer_task(raw_plan, user_message)
             normalized = validate_plan(

@@ -50,7 +50,7 @@ function wrapObjects(
 
   return objects.map(object => ({
     id: object.id,
-    visible: true,
+    visible: object.hidden !== true,
     object,
   }))
 }
@@ -341,6 +341,19 @@ export const useAppStore = create<AppState>(
 
     },
 
+    runGeometryCommand: async command => {
+      if (get().isLoading) throw new Error('Hãy chờ thao tác hiện tại hoàn tất.')
+      const conversationId = get().conversationId ?? crypto.randomUUID()
+      set({ conversationId, isLoading: true })
+      try {
+        const result = await chatService.runGeometryCommand(conversationId, command)
+        if (get().conversationId === conversationId) get().applyCanvasDelta(result.canvas)
+        return result
+      } finally {
+        if (get().conversationId === conversationId) set({ isLoading: false })
+      }
+    },
+
     connectCanvasPoints: async (startPoint: string, endPoint: string) => {
       if (get().isLoading) return
       const conversationId = get().conversationId
@@ -488,8 +501,9 @@ export const useAppStore = create<AppState>(
           }
 
           return {
-            // Giữ metadata phía frontend, đặc biệt là visible.
             ...canvasObject,
+            visible: updatedObject.hidden !== canvasObject.object.hidden && updatedObject.hidden !== undefined
+              ? !updatedObject.hidden : canvasObject.visible,
 
             object: mergeCanvasObjectUpdate(
               canvasObject.object,
